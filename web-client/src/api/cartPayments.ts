@@ -15,13 +15,21 @@ export interface CartPayment {
   address: OrderPreviewPayload['address']
 }
 
+interface CartPaymentCancellation {
+  order_id: string
+  amount_fen: number
+  first_item_title: string
+  item_count: number
+}
+
 const base = '/api/cart-payments'
 const path = (id: string) => `${base}/orders/${encodeURIComponent(id)}`
 const confirmed = { method: 'POST', body: { confirmed: true } }
 
 export const cartPayments = {
-  service: () => request<{ enabled: boolean }>(`${base}/service`),
+  service: () => request<{ enabled: boolean; can_view_orders: boolean }>(`${base}/service`),
   active: () => request<CartPayment | null>(`${base}/active`),
+  cancellations: () => request<CartPaymentCancellation[]>(`${base}/cancellations`),
   quote: (item_ids: string[]) => request<CartPayment>(`${base}/orders`, { method: 'POST', body: { item_ids } }),
   get: (id: string) => request<CartPayment>(path(id)),
   confirm: (id: string) => request<CartPayment>(`${path(id)}/confirm`, confirmed),

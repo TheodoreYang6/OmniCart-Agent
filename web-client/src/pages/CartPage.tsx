@@ -29,6 +29,10 @@ export function CartPage() {
     queryKey: ['active-cart-payment', userId], queryFn: cartPayments.active,
     enabled: Boolean(userId && paymentService.data?.enabled), retry: false,
   })
+  const cancellations = useQuery({
+    queryKey: ['cart-payment-cancellations', userId], queryFn: cartPayments.cancellations,
+    enabled: Boolean(userId && paymentService.data?.can_view_orders), retry: false,
+  })
   const items = useCartStore((s) => s.items)
   const isLoading = useCartStore((s) => s.isLoading)
   const hasLoaded = useCartStore((s) => s.hasLoaded)
@@ -78,7 +82,10 @@ export function CartPage() {
         navigate(`/cart?payment=${order.order_id}`)
       } catch (error) {
         toast.error(error instanceof Error ? error.message : '购物车报价失败')
-        if (error instanceof ApiError && error.status === 409) void activePayment.refetch()
+        if (error instanceof ApiError && error.status === 409) {
+          void activePayment.refetch()
+          void cancellations.refetch()
+        }
         if (error instanceof ApiError && error.status === 422) navigate('/address')
       } finally {
         setQuoting(false)
@@ -132,6 +139,17 @@ export function CartPage() {
               </button>
             </div>
           )}
+          {cancellations.data?.map((order) => (
+            <div key={order.order_id} className="glass mb-4 flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <p className="min-w-0 break-words text-sm text-ink-muted">
+                取消处理中 · {order.first_item_title}{order.item_count > 1 && ` 等 ${order.item_count} 项`}{' '}
+                <strong className="text-ink">{formatPrice(order.amount_fen / 100, 2)}</strong>
+              </p>
+              <button className="btn-outline text-sm" onClick={() => navigate(`/cart?payment=${order.order_id}`)}>
+                查看取消进度
+              </button>
+            </div>
+          ))}
           {isLoading && !hasLoaded ? (
             <LoadingBlock text="加载购物车…" />
           ) : error && items.length === 0 ? (

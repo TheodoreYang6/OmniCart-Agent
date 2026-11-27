@@ -8,7 +8,9 @@ from app.api.report_payments import ConfirmRequest, OrderId, _session, _user
 from app.core.config import settings
 from app.core.identity import Actor
 from app.models.report_order import ReportOrderModel
-from app.services.checkout_payment import cart_provider, confirm_cart, pending_cart_payment, quote_cart
+from app.services.checkout_payment import (
+    cart_provider, confirm_cart, pending_cart_cancellations, pending_cart_payment, quote_cart,
+)
 from app.services.payment_settlement import _demo_pay, _expired, _order, _refresh, fulfillment_status
 
 router = APIRouter(prefix="/api/cart-payments", tags=["cart payments"])
@@ -37,7 +39,7 @@ async def service(response: Response):
         enabled = settings.use_postgres
     except HTTPException:
         enabled = False
-    return {"enabled": enabled, "mode": settings.report_payment_mode}
+    return {"enabled": enabled, "mode": settings.report_payment_mode, "can_view_orders": settings.use_postgres}
 
 
 @router.get("/active")
@@ -49,6 +51,18 @@ async def active(response: Response, actor: Actor = Depends(_user), session: Asy
     ):
         return None
     return _view(order)
+
+
+@router.get("/cancellations")
+async def cancellations(response: Response, actor: Actor = Depends(_user), session: AsyncSession = Depends(_session)):
+    response.headers["Cache-Control"] = "private, no-store"
+    return [
+        {
+            "order_id": order.order_id, "amount_fen": order.amount_fen,
+            "first_item_title": order.report["items"][0]["title"], "item_count": len(order.report["items"]),
+        }
+        for order in await pending_cart_cancellations(session, actor.user_id)
+    ]
 
 
 @router.post("/orders", status_code=201)

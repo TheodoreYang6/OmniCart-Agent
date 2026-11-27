@@ -17,7 +17,7 @@ from app.core.database import get_session_sync
 from app.core.identity import Actor, require_user, resolve_actor
 from app.models.report_order import ReportOrderModel
 from app.services.payment_settlement import (
-    _apply_trade, _check_provider, _expired, _order, _provider, _refresh,
+    _apply_trade, _check_provider, _expired, _order, _provider, _refresh, lock_settlement_order,
 )
 from app.services.shopping_report import REPORT_TITLE, build_shopping_report, list_report_categories
 
@@ -173,7 +173,8 @@ async def alipay_notify(request: Request, session: AsyncSession = Depends(_sessi
         if (not provider.verify_notification(fields) or fields.get("app_id") != provider.app_id
                 or fields.get("seller_id") != provider.seller_id or not fields.get("out_trade_no")):
             return "failure"
-        order = await _order(session, fields["out_trade_no"], lock=True, kind=None)
+        order = await _order(session, fields["out_trade_no"], kind=None)
+        order = await lock_settlement_order(session, order.order_id, order.user_id, order.kind)
         _check_provider(order, provider)
         await _apply_trade(session, order, fields)
         await session.commit()

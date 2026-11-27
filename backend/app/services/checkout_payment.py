@@ -29,19 +29,24 @@ async def pending_cart_payment(session: AsyncSession, user_id: str, *, lock: boo
     return await session.scalar(statement)
 
 
-async def _overlapping_cancellations(session: AsyncSession, user_id: str, snapshot: dict) -> list[str]:
-    selected = {(item["product_id"], item.get("sku_id")) for item in snapshot["items"]}
-    pending = await session.execute(select(ReportOrderModel.order_id, ReportOrderModel.report).where(
+async def pending_cart_cancellations(session: AsyncSession, user_id: str):
+    statement = select(ReportOrderModel).where(
         ReportOrderModel.kind == "cart", ReportOrderModel.user_id == user_id,
         ReportOrderModel.status == "pending", ReportOrderModel.cancel_requested.is_(True),
-    ))
-    return [
-        order_id for order_id, report in pending
-        if any((item["product_id"], item.get("sku_id")) in selected for item in report["items"])
-    ]
+    ).order_by(ReportOrderModel.created_at.desc(), ReportOrderModel.order_id)
+    return (await session.scalars(statement)).all()
 
 
-_OVERLAP_MESSAGE = "部分选中商品的旧订单正在取消。取消勾选这些商品即可结算其他商品，也可以稍后重试。"
+async def _has_overlapping_cancellation(session: AsyncSession, user_id: str, snapshot: dict) -> bool:
+    selected = {(item["product_id"], item.get("sku_id")) for item in snapshot["items"]}
+    return any(
+        (item["product_id"], item.get("sku_id")) in selected
+        for order in await pending_cart_cancellations(session, user_id)
+        for item in order.report["items"]
+    )
+
+
+_OVERLAP_MESSAGE = "部分选中商品的旧订单正在取消。请在购物车查询旧订单，或取消勾选这些商品后结算其他商品。"
 
 
 async def chat_cart_payment(session: AsyncSession, user_id: str, chat_session_id: str):
@@ -67,34 +72,23 @@ async def quote_cart(session: AsyncSession, user_id: str, item_ids: list[str], c
         pending.status = "closed"
         await session.flush()
         pending = None
+    snapshot, amount = await snapshot_cart(session, user_id, item_ids)
     if pending and _expired(pending):
         # Release database locks before calling Alipay. An inconclusive check
         # must leave the old order pending and continue blocking new payments.
         order_id = pending.order_id
         await session.commit()
         pending = await _refresh(session, order_id, user_id, "cart")
-        if pending.status == "paid":
+        if pending.status == "paid" and pending.report == snapshot:
             return pending
 
-        if pending.status == "closed" or pending.cancel_requested:
-            # Another checkout may have started while the gateway was being queried.
-            await session.commit()
-            await lock_buyer(session, user_id)
-            pending = await pending_cart_payment(session, user_id, lock=True)
-    snapshot, amount = await snapshot_cart(session, user_id, item_ids)
-    cancellations = await _overlapping_cancellations(session, user_id, snapshot)
-    if cancellations:
-        await session.commit()
-        for order_id in cancellations:
-            previous = await _refresh(session, order_id, user_id, "cart")
-            if previous.status == "paid":
-                return previous
+        # Another checkout may have started while the gateway was being queried.
         await session.commit()
         await lock_buyer(session, user_id)
         pending = await pending_cart_payment(session, user_id, lock=True)
         snapshot, amount = await snapshot_cart(session, user_id, item_ids)
-        if await _overlapping_cancellations(session, user_id, snapshot):
-            raise HTTPException(409, _OVERLAP_MESSAGE)
+    if await _has_overlapping_cancellation(session, user_id, snapshot):
+        raise HTTPException(409, _OVERLAP_MESSAGE)
     if pending:
         _check_provider(pending, provider)
         if pending.report != snapshot or pending.amount_fen != amount:
@@ -132,7 +126,7 @@ async def confirm_cart(session: AsyncSession, user_id: str, order_id: str) -> tu
         other = await pending_cart_payment(session, user_id, lock=True)
         if other is not None:
             raise HTTPException(409, "已有一笔待支付订单，请先到购物车查看并处理")
-        if await _overlapping_cancellations(session, user_id, order.report):
+        if await _has_overlapping_cancellation(session, user_id, order.report):
             raise HTTPException(409, _OVERLAP_MESSAGE)
         live, amount = await snapshot_cart(session, user_id, list(order.report["item_versions"]))
         if live != order.report or amount != order.amount_fen:

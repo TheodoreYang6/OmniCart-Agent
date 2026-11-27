@@ -341,8 +341,10 @@ async def test_buyer_can_recover_provider_payment_for_closed_order(monkeypatch, 
 
 
 @pytest.mark.asyncio(loop_scope="module")
-@pytest.mark.parametrize("gateway_status", ["TRADE_SUCCESS", "TRADE_CLOSED"])
-async def test_expired_cart_stays_pending_until_alipay_confirms(monkeypatch, gateway_status):
+@pytest.mark.parametrize(("gateway_status", "different_items"), [
+    ("TRADE_SUCCESS", False), ("TRADE_SUCCESS", True), ("TRADE_CLOSED", False),
+])
+async def test_expired_cart_stays_pending_until_alipay_confirms(monkeypatch, gateway_status, different_items):
     """An outage cannot free the payment slot while the original charge is uncertain."""
     from datetime import datetime, timedelta, timezone
     from types import SimpleNamespace
@@ -401,7 +403,8 @@ async def test_expired_cart_stays_pending_until_alipay_confirms(monkeypatch, gat
         assert mismatch.status_code == 409
         assert "¥199.90" in mismatch.json()["detail"] and "¥2,199.90" in mismatch.json()["detail"]
         assert (await client.get(stale_url)).json()["status"] == "pending"
-        assert (await client.delete(f"/api/cart/items/{extra.json()['cart_item_id']}")).is_success
+        if not different_items:
+            assert (await client.delete(f"/api/cart/items/{extra.json()['cart_item_id']}")).is_success
         async with get_session_sync()() as session:
             stale = await session.get(ReportOrderModel, stale_id)
             stale.expires_at = datetime.now(timezone.utc) - timedelta(minutes=10)
@@ -417,11 +420,17 @@ async def test_expired_cart_stays_pending_until_alipay_confirms(monkeypatch, gat
             "code": "10000", "out_trade_no": stale_id, "total_amount": "199.90",
             "trade_status": gateway_status, "trade_no": token_hex(16),
         }
-        retry = await client.post(quote_path, json={"item_ids": []})
+        items = [extra.json()["cart_item_id"]] if different_items else []
+        retry = await client.post(quote_path, json={"item_ids": items})
         assert retry.status_code == 201
         if gateway_status == "TRADE_SUCCESS":
-            assert retry.json()["order_id"] == stale_id
-            assert retry.json()["status"] == "paid"
+            if different_items:
+                assert retry.json()["order_id"] != stale_id
+                assert retry.json()["status"] == "quoted"
+                assert retry.json()["amount_fen"] == 200000
+            else:
+                assert retry.json()["order_id"] == stale_id
+                assert retry.json()["status"] == "paid"
             assert (await client.post(alternative_url + "/confirm", json={"confirmed": True})).status_code == 409
             orders = (await client.get("/api/orders")).json()["orders"]
             assert [(order["order_id"], order["status"]) for order in orders] == [(stale_id, "paid")]
@@ -544,12 +553,15 @@ async def test_generate_and_reopen_a_free_shopping_report(monkeypatch):
 
 
 @pytest.mark.asyncio(loop_scope="module")
-async def test_cancel_cart_payment_allows_checkout_for_unrelated_items(monkeypatch):
+@pytest.mark.parametrize("gateway_status", ["TRADE_CLOSED", "TRADE_SUCCESS"])
+async def test_cancel_cart_payment_allows_checkout_for_unrelated_items(monkeypatch, gateway_status):
+    import asyncio
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
     from app.models.product import ProductModel
     from app.services import checkout_payment, payment_settlement
+    from app.services.cart_payment import lock_buyer
 
     provider = SimpleNamespace(
         app_id="qa-app", seller_id="qa-seller", close=AsyncMock(),
@@ -563,7 +575,7 @@ async def test_cancel_cart_payment_allows_checkout_for_unrelated_items(monkeypat
     async with httpx.AsyncClient(transport=transport, base_url="http://local") as owner, httpx.AsyncClient(
         transport=transport, base_url="http://local",
     ) as other:
-        await _buyer(owner)
+        user_id = await _buyer(owner)
         await _buyer(other)
         products = [token_hex(6), token_hex(6)]
         async with get_session_sync()() as session:
@@ -597,9 +609,19 @@ async def test_cancel_cart_payment_allows_checkout_for_unrelated_items(monkeypat
         assert requested.status_code == 200 and requested.json()["cancel_requested"]
         assert (await owner.get(path)).json()["status"] == "pending"
         assert (await owner.get("/api/cart-payments/active")).json() is None
+        cancellations_path = "/api/cart-payments/cancellations"
+        listed = await owner.get(cancellations_path)
+        assert listed.headers["Cache-Control"] == "private, no-store"
+        assert listed.json() == [{
+            "order_id": order_id, "amount_fen": 72000,
+            "first_item_title": "QA 购物车取消测试", "item_count": 1,
+        }]
+        assert (await other.get(cancellations_path)).json() == []
+        assert (await other.post(path + "/refresh")).status_code == 404
         assert (await owner.post(path + "/confirm", json=confirmation)).status_code == 409
         blocked = await owner.post(base, json={"item_ids": lines})
         assert blocked.status_code == 409 and "正在取消" in blocked.json()["detail"]
+        provider.query.assert_awaited_once_with(order_id)
         provider.close.assert_not_awaited()
 
         unrelated = await owner.post(base, json={"item_ids": lines[1:]})
@@ -612,8 +634,29 @@ async def test_cancel_cart_payment_allows_checkout_for_unrelated_items(monkeypat
             "code": "10000", "out_trade_no": order_id, "total_amount": "720.00",
             "trade_status": "WAIT_BUYER_PAY",
         }
-        provider.query.side_effect = [waiting, {**waiting, "trade_status": "TRADE_CLOSED"}]
-        cancelled = await owner.post(path + "/cancel", json=confirmation)
-        assert cancelled.status_code == 200 and cancelled.json()["status"] == "closed"
-        assert (await owner.post(path + "/cancel", json=confirmation)).json()["status"] == "closed"
+        provider.query.side_effect = [waiting, {**waiting, "trade_status": gateway_status, "trade_no": token_hex(16)}]
+        lock_attempted = asyncio.Event()
+
+        async def observe_lock(session, buyer):
+            lock_attempted.set()
+            await lock_buyer(session, buyer)
+
+        monkeypatch.setattr(payment_settlement, "lock_buyer", observe_lock)
+        async with get_session_sync()() as session:
+            await lock_buyer(session, user_id)
+            async with asyncio.TaskGroup() as tasks:
+                refresh = tasks.create_task(owner.post(path + "/refresh"))
+                try:
+                    await asyncio.wait_for(lock_attempted.wait(), timeout=5)
+                    assert not refresh.done()
+                    assert (await owner.get(path)).json()["status"] == "pending"
+                finally:
+                    await session.rollback()
+        settled = refresh.result()
+        expected = "paid" if gateway_status == "TRADE_SUCCESS" else "closed"
+        assert settled.status_code == 200 and settled.json()["status"] == expected
+        assert (await owner.post(path + "/cancel", json=confirmation)).json()["status"] == expected
+        assert (await owner.get(cancellations_path)).json() == []
+        orders = (await owner.get("/api/orders")).json()["orders"]
+        assert [order["order_id"] for order in orders] == ([order_id] if expected == "paid" else [])
         provider.close.assert_awaited_once_with(order_id)

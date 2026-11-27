@@ -137,7 +137,9 @@ class CartPaymentStatus(Tool):
             "closed": "这笔支付订单已关闭，可以重新发起购物车结算。",
         }
         message = messages[fulfillment_status(order)]
-        if order.status == "pending" and _expired(order):
+        if order.status == "pending" and order.cancel_requested:
+            message = "这笔订单正在取消，等待支付宝确认。你可以打开订单查询支付结果。"
+        elif order.status == "pending" and _expired(order):
             message = "这笔订单的支付链接已过期，请查询支付宝账单并核对订单状态。"
         return ToolResult(message=message, actions=[_view_action(order, "查看付款结果")])
 

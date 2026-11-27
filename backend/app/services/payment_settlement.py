@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.models.report_order import ReportOrderModel
 from app.services.alipay_report_gateway import get_alipay_report_gateway
-from app.services.cart_payment import fulfill_cart
+from app.services.cart_payment import fulfill_cart, lock_buyer
 
 PAID_STATES = {"TRADE_SUCCESS", "TRADE_FINISHED"}
 
@@ -42,6 +42,13 @@ async def _order(session: AsyncSession, order_id: str, user_id: str | None = Non
     if row is None:
         raise HTTPException(404, "支付订单不存在")
     return row
+
+
+async def lock_settlement_order(session: AsyncSession, order_id: str, user_id: str, kind: str):
+    # Checkout and settlement take the buyer lock before any payment row lock.
+    if kind == "cart":
+        await lock_buyer(session, user_id)
+    return await _order(session, order_id, user_id, lock=True, kind=kind)
 
 
 def _check_provider(order, provider):
@@ -99,8 +106,8 @@ async def _apply_trade(session: AsyncSession, order: ReportOrderModel, trade: di
 
 
 async def _refresh(session: AsyncSession, order_id: str, user_id: str, kind: str, *, cancel: bool = False):
-    order = await _order(session, order_id, user_id, lock=cancel, kind=kind)
     if cancel:
+        order = await lock_settlement_order(session, order_id, user_id, kind)
         if order.status == "closed":
             return order
         if order.status == "quoted" or (order.status == "pending" and order.environment == "demo"):
@@ -110,6 +117,8 @@ async def _refresh(session: AsyncSession, order_id: str, user_id: str, kind: str
             return order
         if order.status == "paid":
             return order
+    else:
+        order = await _order(session, order_id, user_id, kind=kind)
     can_recover = order.status == "closed" and order.environment in {"sandbox", "production"}
     if order.status != "pending" and not can_recover:
         return order
@@ -117,7 +126,7 @@ async def _refresh(session: AsyncSession, order_id: str, user_id: str, kind: str
     _check_provider(order, provider)
     if provider is None:
         if _expired(order):
-            order = await _order(session, order_id, user_id, lock=True, kind=kind)
+            order = await lock_settlement_order(session, order_id, user_id, kind)
             if order.status == "pending":
                 order.status = "closed"
                 await session.commit()
@@ -139,9 +148,10 @@ async def _refresh(session: AsyncSession, order_id: str, user_id: str, kind: str
         if cancel:
             return await _order(session, order_id, user_id, kind=kind)
         raise HTTPException(502, "暂时无法核实支付宝交易，请稍后查询") from None
-    order = await _order(session, order_id, user_id, lock=True, kind=kind)
+    order = await lock_settlement_order(session, order_id, user_id, kind)
     if result.get("code") == "40004" and result.get("sub_code") == "ACQ.TRADE_NOT_EXIST":
-        if order.status == "pending" and _expired(order):
+        # A lookup started before expiry cannot rule out a trade created before the link expired.
+        if order.status == "pending" and expired:
             order.status = "closed"
             await session.commit()
         return order
@@ -162,11 +172,11 @@ async def _demo_pay(session: AsyncSession, request: Request, order_id: str, user
             or request.client.host not in {"127.0.0.1", "::1"}):
         raise HTTPException(404)
     _provider()
-    order = await _order(session, order_id, user_id, lock=True, kind=kind)
+    order = await lock_settlement_order(session, order_id, user_id, kind)
     _check_provider(order, None)
     if order.status == "paid":
         return order
-    if order.status != "pending" or _expired(order):
+    if order.status != "pending" or order.cancel_requested or _expired(order):
         raise HTTPException(409, "请确认一笔有效的演示订单")
     await _apply_trade(session, order, {
         "out_trade_no": order.order_id, "trade_no": "demo_" + order.order_id,

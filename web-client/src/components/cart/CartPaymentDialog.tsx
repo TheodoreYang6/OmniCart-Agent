@@ -28,12 +28,9 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
     refetchInterval: (query) => query.state.data?.status === 'pending' ? 5000 : false,
   })
   const order = orderQuery.data
-  const hideCancelledOrder = Boolean(order?.cancel_requested && (order.status === 'pending' || order.status === 'closed'))
-  const canRefresh = Boolean(order && !hideCancelledOrder && order.mode !== 'demo'
+  const isCancelling = order?.cancel_requested && order.status === 'pending'
+  const canRefresh = Boolean(order && order.mode !== 'demo'
     && (order.status === 'pending' || order.status === 'closed'))
-  useEffect(() => {
-    if (hideCancelledOrder) onClose()
-  }, [hideCancelledOrder, onClose])
   const operation = useMutation({
     mutationFn: (method: 'confirm' | 'refresh' | 'demoPay' | 'cancel') => cartPayments[method](orderId),
     onSuccess: (data, method) => {
@@ -43,13 +40,13 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
         queryClient.setQueryData<CartPayment | null>(['active-cart-payment', userId], (active) =>
           active?.order_id === orderId ? null : active,
         )
-        if (data.status === 'closed') toast.success('订单已取消，商品已保留')
+        if (data.status === 'closed') toast.success('订单已取消')
         else toast.info('已申请取消，可以先结算其他商品')
-        if (!data.cancel_requested) onClose()
       } else if (method === 'cancel') {
         toast.info('该订单已有付款记录，请查看交易结果')
       }
       void queryClient.invalidateQueries({ queryKey: ['active-cart-payment', userId] })
+      void queryClient.invalidateQueries({ queryKey: ['cart-payment-cancellations', userId] })
       const url = alipayCheckoutUrl(data.checkout_url)
       if (url) window.location.assign(url)
     },
@@ -62,10 +59,10 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
     }
   }, [mutate, canRefresh, returned])
   const isPaid = order?.status === 'paid'
-  const canConfirm = order && !order.expired
+  const canConfirm = order && !order.cancel_requested && !order.expired
     && (order.status === 'quoted' || (order.status === 'pending' && order.mode !== 'demo'))
-  const canDemoPay = order && !order.expired && order.status === 'pending' && order.mode === 'demo'
-  const canCancel = order?.status === 'quoted' || order?.status === 'pending'
+  const canDemoPay = order && !order.cancel_requested && !order.expired && order.status === 'pending' && order.mode === 'demo'
+  const canCancel = order && !order.cancel_requested && (order.status === 'quoted' || order.status === 'pending')
   const canRequote = order?.status === 'closed'
     || (order?.expired && (order.status === 'quoted' || (order.status === 'pending' && order.mode === 'demo')))
   const address = order?.address
@@ -80,8 +77,11 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
       void queryClient.invalidateQueries({ queryKey: ['active-cart-payment', userId] })
     }
   }, [isPaid, loadCart, queryClient, userId])
-
-  if (hideCancelledOrder) return null
+  useEffect(() => {
+    if (order?.cancel_requested && order.status !== 'pending') {
+      void queryClient.invalidateQueries({ queryKey: ['cart-payment-cancellations', userId] })
+    }
+  }, [order?.cancel_requested, order?.status, queryClient, userId])
 
   return (
     <Modal open onClose={onClose} title="支付宝支付" variant="bottom" className="sm:max-w-xl">
@@ -98,7 +98,7 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
                   </p>
                 </div>
                 <span className="rounded-full bg-[var(--surface)] px-3 py-1 text-xs font-medium text-ink-soft">
-                  {labels[order.status]}
+                  {isCancelling ? '取消处理中' : labels[order.status]}
                 </span>
               </div>
               {order.mode !== 'production' && (
@@ -138,7 +138,10 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
             {order.expired && !isPaid && <p className="text-sm text-ink-muted">支付链接已过期。若已付款，请先查询结果。</p>}
             {order.refunded_fen > 0 && <p className="text-sm text-ink-muted">已退款 {formatPrice(order.refunded_fen / 100, 2)}</p>}
             {isPaid && order.trade_no && <p className="break-all text-sm text-ink-muted">交易号 {order.trade_no}</p>}
-            {order.expired && order.status === 'pending' && order.mode !== 'demo' && (
+            {isCancelling && (
+              <p className="text-sm text-ink-muted">正在等待支付宝确认。你可以查询这笔订单，也可以先结算其他商品。</p>
+            )}
+            {!isCancelling && order.expired && order.status === 'pending' && order.mode !== 'demo' && (
               <p className="text-sm text-ink-muted">支付宝确认旧订单状态后，才能重新结算。</p>
             )}
           </>
