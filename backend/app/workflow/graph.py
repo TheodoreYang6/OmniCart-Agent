@@ -170,6 +170,11 @@ async def _node_visual(state: WorkflowState) -> WorkflowState:
     if not state.image_url:
         state.timing["visual_ms"] = 0
         return state
+    # 幂等守卫：图入口与 RulePlanner 都可能包含 visual 节点；已有解析结果时直接复用，
+    # 避免同一张图在单次请求中二次调用视觉模型。
+    if state.visual_result or "visual_ms" in state.timing:
+        state.timing.setdefault("visual_ms", 0)
+        return state
 
     # 视觉只在此节点执行一次。Router、实体解析和最终答案复用这份结果。
     result = await _visual.parse(state.image_url, state.user_query_original or state.user_query)
@@ -937,7 +942,7 @@ async def _node_decision(state: WorkflowState) -> WorkflowState:
 
     build_recommendation_brief(state)
     # Memory Lite: 结构化商品列表存入 context_snapshot (供 FollowUpEngine 指代解析)
-    if state.conversation_id and state.retrieved_products:
+    if state.conversation_id and state.retrieved_products and state.chat_context is None:
         try:
             structured = []
             for p in state.retrieved_products[:10]:
@@ -1471,10 +1476,17 @@ async def run_workflow(
     ensure_trace_id(session_id)
 
     # ---- Workflow 级缓存（与 checkpoint 解耦）：相同 query + image 在 TTL 内直接返回 ----
-    # key 含 context_prompt 摘要：同 query 不同会话上下文（追问/偏好）不串结果；
-    # 含 mode：lite/standard/max 不同档链路结果不互串
+    # key 含 context_prompt 摘要与 no_response 标记：同 query 不同会话上下文或
+    # 流式/非流式模式不串结果；含 mode：lite/standard/max 不同档链路结果不互串
     cache_key = make_key(
-        "workflow", user_query, image_url or "noimg", user_id, session_id, resolved_mode, (context_prompt or "")[:120]
+        "workflow",
+        user_query,
+        image_url or "noimg",
+        user_id,
+        session_id,
+        resolved_mode,
+        "nr" if no_response else "full",
+        (context_prompt or "")[:120],
     )
     if not use_cache:
         state = await _run_uncached(

@@ -14,6 +14,18 @@ PRIMARY_LIMIT = 3
 ALTERNATIVE_LIMIT = 6
 
 
+def seasonal_caution(state: WorkflowState, product: dict) -> str:
+    """Surface a catalog-declared spring/autumn outer layer in a winter request."""
+    demand = " ".join((state.user_query or "", state.constraints.scenario or "",
+                       *state.constraints.must_tags, *state.constraints.scenario_keywords))
+    title = str(product.get("title") or "")
+    if (any(season in demand for season in ("冬天", "冬季", "冬装", "冬日", "寒冬"))
+            and any(season in title for season in ("春秋", "春夏", "夏季"))
+            and not any(marker in title for marker in ("秋冬", "冬季", "四季"))):
+        return "商品标注的适用季节与冬季需求不同，保暖能力需另行确认。"
+    return ""
+
+
 def _family_key(product: dict) -> str:
     """保守识别同一型号族，避免首选卡被同款不同规格占满。
 
@@ -102,10 +114,13 @@ def build_recommendation_brief(state: WorkflowState) -> tuple[list[dict], list[d
     # scoring group.  Reserve one first-choice slot for every matched group
     # (up to the normal three-card user-facing limit), then fill by rank.
     primary_ids: list[str] = []
+    conditional_ids = {pid for pid, product in product_by_id.items() if seasonal_caution(state, product)}
 
     def add_primary(pid: str, *, allow_same_family: bool = False) -> bool:
         """加入首选，同时避免同型号变体挤占有限的三张卡。"""
         if not pid or pid in primary_ids:
+            return False
+        if scope != "exact_product" and pid in conditional_ids:
             return False
         product = product_by_id[pid]
         if not allow_same_family and any(_same_family(product, product_by_id[old]) for old in primary_ids):
@@ -198,7 +213,12 @@ def build_recommendation_brief(state: WorkflowState) -> tuple[list[dict], list[d
             decision["match_label"] = _match_label(decision)
             decision["evidence_label"] = _evidence_label(decision, sufficient)
             decision["why_it_fits"] = decision.get("recommendation_reason") or "与当前需求更接近"
-        decision["caution"] = "；".join(str(x) for x in (decision.get("risk_factors") or [])[:2])
+        season_note = seasonal_caution(state, product)
+        if season_note:
+            decision["match_label"] = "有条件匹配"
+        decision["caution"] = "；".join(filter(None, (
+            season_note, *(str(x) for x in (decision.get("risk_factors") or [])[:2]),
+        )))
         if pid in primary_ids:
             brief.append({
                 "product_id": pid,

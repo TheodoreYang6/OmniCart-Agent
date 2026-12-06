@@ -52,7 +52,7 @@ alembic upgrade head
 
 登录后保存收货地址，在 [购物车](http://127.0.0.1:5173/cart) 勾选商品并点击“支付宝结算”。核对商品、收货地址和金额，再确认支付。演示环境可点击“模拟付款成功”。付款确认后，订单进入“我的订单”，购物车会移除已付款且未变更的商品行。
 
-在 [欧米对话](http://127.0.0.1:5173/chat) 发送“用支付宝结算购物车”。欧米展示报价和“支付宝支付”按钮。点击按钮，在对话内核对商品、地址和金额。点击“确认并前往支付宝”，打开与购物车共用的官方收银台。支付宝返回后，对话会重新打开该支付弹窗并主动查单。也可以在对话里说“查询支付结果”。购物车、价格或地址在确认前变动时需要重新报价。
+在 [欧米对话](http://127.0.0.1:5173/chat) 发送“把勾上的都结了吧”“只结购物车里的蓝杯”，或在推荐后说“就买第二款，两件”。欧米按上下文确定商品。多规格商品先选规格。报价成功后自动弹出核对卡片，点击“确认并前往支付宝”进入官方收银台。支付宝返回后恢复原对话并主动查单，历史消息中的“核对并支付”也能重新打开原订单。价格、规格或收货地址在确认前变动时请重新报价。
 
 购物车沙箱与报告共用 `ALIPAY_NOTIFY_URL`。当前商品库用于演示。接入商户的实际商品目录和履约系统后，才在生产环境开启 `OMNICART_CART_ALLOW_LIVE_PAYMENT=true`。
 
@@ -73,7 +73,41 @@ ALIPAY_WEB_ORIGIN=http://127.0.0.1:5173
 
 有公网 HTTPS 环境时，将 `ALIPAY_NOTIFY_URL` 设置为 `https://你的域名/api/report-payments/alipay/notify`，再验证支付宝异步通知。正式收款需将商户环境改为 `production`，使用已签约的电脑网站支付应用、正式密钥、HTTPS Web 地址和公网通知地址。正式付款由团队在上线验证时确认。
 
+正式环境的购物车结算须经过支付宝。旧版模拟下单 API 和模拟付款工具在 `production` 模式下停用。配置就绪后，先用一笔团队确认的真实商品或服务订单验证收银台、回跳、支付宝查单和异步通知。赛事的生产验收流程见 [Payathon 官网](https://aipay.alipay.com/community/events/payathon-2026)。
+
 沙箱验收需由沙箱买家在收银台付款。分别从对话和购物车启动一笔独立支付，验证返回后的付款状态、交易号及购物车变化。
+
+### 聊天单品支付
+
+登录欧米后发送「测试支付功能」，聊天直接显示 ¥0.01 的欧米支付体验凭证。用户点击「确认并前往支付宝」才进入收银台。凭证为数字商品，无需填写地址。普通商品可以先在聊天中选中商品，再说「就买这款」。如果规格存在歧义，先选规格，再核对内联支付卡。
+
+尚未部署公网 HTTPS 的本机可以用签约应用完成正式联调。设置 `OMNICART_REPORT_PAYMENT_MODE=production`、`OMNICART_CART_ALLOW_LIVE_PAYMENT=true`、`ALIPAY_LOCAL_QUERY_ONLY=true` 和 `ALIPAY_WEB_ORIGIN=http://127.0.0.1:5173`，将 `ALIPAY_NOTIFY_URL` 留空，并使用本机保存的正式应用和商户配置。支付宝在新标签页打开。付款后回原聊天查询结果，欧米通过正式网关的签名查询核验到账并显示交易号。部署公网版本时取消本机模式，配置 HTTPS 回跳和验签通知。
+
+## 办公端 Agent Pay
+
+[欧米商品下单 Skill](../skills/omi-product-order/SKILL.md) 通过欧米的商品和结算接口查询商品、报价并确认订单。宿主安装官方支付宝支付处理 Skill 和 `alipay-bot` 后，为欧米 Skill 提供 `OMNICART_ORDER_BASE_URL` 和买家本人的 `OMNICART_ORDER_SESSION_TOKEN`。用户核对报价后，欧米 Skill 调用 `trigger-payment-signal` 获取 `paymentLink`，交给官方支付处理 Skill。付款后按原订单号向欧米查单。
+
+在用于联调的办公 Agent 宿主中，按官方文档运行 `npx -y @alipay/agent-payment@latest install` 安装支付工具，再将 `skills/omi-product-order` 安装到同一宿主。先用订单查询确认买家会话可用，再发起支付联调。
+
+分别验收网页沙箱和办公端支付接管。官方示例使用正式网关域名，办公端宿主是否支持网页沙箱收银台链接需独立核实。联调时保留订单号和状态用于对账。官方资料已归档到本机 `D:/OmniCart-Agent-runtime/reference/alipay/`。参见 [商家接入办公端智能体](https://aipay.alipay.com/docs/agent-pay/merchant-to-agent-platform.html)、[官方商家 Skill 示例](https://github.com/alipay/ai/tree/main/code_example/page-pay-demo-with-agentpay) 和 [异步通知验签](https://aipay.alipay.com/docs/vibe-pay/ai-web-app-payment-qianyi/api-list/async-notify-verify.html)。
+
+本轮验收分别记录如下。
+
+| 路径 | 已验证 | 待验收 |
+| --- | --- | --- |
+| 网页对话支付 | 真实模型的购买、规格与查单意图；本地演示入账；桌面与移动浏览器模拟回跳；迁移 `022` 至 `023` | 配置沙箱商户后，由沙箱买家完成一次网页付款与回跳 |
+| 办公端 Agent Pay | Windows 官方 `alipay-bot` 0.4.9 可运行，交接命令支持 JSON 输出；Skill 测试覆盖原样传递 `paymentLink` | 在安装官方支付 Skill 的宿主核实沙箱链接能否接管，并验证用户授权与订单结果回传 |
+
+## Agent Pay 生产开通与验收
+
+| 能力 | 开通条件 | 欧米实付验收 |
+| --- | --- | --- |
+| 网页收银台及办公端 | 商家签约电脑网站支付，配置正式应用和公网 HTTPS 回调。办公端另需支持支付宝支付处理 Skill 的宿主。 | 用同一个商家订单关联收银台、支付宝交易号与欧米入账结果。分别从网页购物车、网页聊天和办公 Agent 发起独立订单。 |
+| Android 逐笔支付 | 商家签约 APP 支付，智能体平台获准使用智能体代理支付。 | 验证商家预下单 `prepay_id`、平台签名 `orderStr`、客户端唤起支付宝、用户授权和服务端对账。 |
+| 单笔及周期委托 | 企业账号完成委托支付签约，并获得支付宝发放的智能体标识。 | 验证任务授权、查询、撤销、条件触发扣款和对账。覆盖超额度、超次数、过期及撤销后拒绝扣款。 |
+| 新终端智能体支付 | 设备厂商、设备型号及 SDK 接入方案通过支付宝定向申请。 | 在已获准的设备上，按该型号支持的交互方式验证用户确认、支付结果回传和订单对账。 |
+
+移动端逐笔和委托支付的官方文档注明暂不支持沙箱调试。网页支付沙箱验收与这些能力的生产验收分别记录。参见 [移动端接入指南](https://aipay.alipay.com/docs/agent-pay/mobile-agent-pay.html)、[委托支付](https://aipay.alipay.com/docs/agent-pay/delegation-pay.html) 和 [新终端智能体支付](https://aipay.alipay.com/products/device-agent-pay)。
 
 ## Skill Pay 上架
 

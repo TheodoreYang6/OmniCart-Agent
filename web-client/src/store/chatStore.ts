@@ -20,12 +20,17 @@ import type {
   Comparison,
   FocusAnalysis,
   ShopCard,
+  SkuSelectionUpdate,
   ClarificationOption,
   ChatAction,
 } from '@/api/types'
 import { getEffectiveUserId } from './authStore'
 import { shortId } from '@/lib/utils'
 import { resolveImageUrl } from '@/config'
+
+const newTurnId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), (value) =>
+  value.toString(16).padStart(2, '0'),
+).join('')
 
 export type MascotPhase = 'idle' | 'searching' | 'analyzing' | 'talking'
 
@@ -46,6 +51,7 @@ export interface ChatMessage {
   focusAnalysis?: FocusAnalysis | null
   comparison?: Comparison | null
   shopCard?: ShopCard | null
+  selectionUpdate?: SkuSelectionUpdate
   clarificationOptions?: ClarificationOption[] | null
   actions?: ChatAction[] | null
   status?: MessageStatus
@@ -59,14 +65,12 @@ interface ChatState {
   sessionId: string
   conversationId: string
   messages: ChatMessage[]
+  paymentReview: string | null
   streamingText: string
   isStreaming: boolean
   phase: MascotPhase
   loadingMessage: string
-  /** Event-v1 payloads received before final result; shown instead of waiting. */
-  streamingPreview: Partial<RecommendResponse> | null
   error: string | null
-  deepThink: boolean // 深度思考：OmniAgent ReAct Loop（LLM 自主调工具，更慢但更彻底）
 
   // 输入区图片
   pendingImageFile: File | null
@@ -85,19 +89,20 @@ interface ChatState {
   _abort: (() => void) | null
   _requestId: number
 
-  send: (query: string) => Promise<void>
+  send: (query: string, binding?: {
+    selection_id?: string
+    selection_option?: string
+    payment_order_id?: string
+    check_payment_order?: boolean
+  }) => Promise<void>
   askAgent: (productId: string, title: string, compare?: boolean) => Promise<void>
   stop: () => void
-  setDeepThink: (v: boolean) => void
   setPendingImage: (file: File | null) => void
   clearError: () => void
   newConversation: () => void
-  // 聊天列表滚动位置（会话级内存态）：从详情页返回时恢复停留位置而非强制滚底
-  chatScrollTop: number | null
-  setChatScrollTop: (v: number | null) => void
 
   loadConversations: () => Promise<void>
-  loadConversation: (conversationId: string) => Promise<void>
+  loadConversation: (conversationId: string, options?: { silent?: boolean }) => Promise<void>
   deleteConversation: (conversationId: string) => Promise<void>
 
   transcribe: (blob: Blob, filename: string) => Promise<string | null>
@@ -119,6 +124,10 @@ function newMsg(role: Role, text = '', extra: Partial<ChatMessage> = {}): ChatMe
   }
 }
 
+function isPaymentReview(action: ChatAction): boolean {
+  return action?.type === 'cart_payment_review' && /^[a-f0-9]{32}$/.test(action.order_id ?? '')
+}
+
 /** 从 SSE result JSON 提取组装 assistant 消息字段。 */
 function assistantFromResult(
   text: string,
@@ -138,6 +147,7 @@ function assistantFromResult(
     focusAnalysis: r?.focus_analysis ?? null,
     comparison: r?.comparison ?? null,
     shopCard: r?.shop_card ?? null,
+    selectionUpdate: r?.selection_update,
     clarificationOptions: (r?.clarification_options as ClarificationOption[] | null | undefined) ?? null,
     actions: (r?.actions as ChatAction[] | null | undefined) ?? null,
     productResolution: (r?.product_resolution as Record<string, unknown> | null | undefined) ?? null,
@@ -156,13 +166,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
   sessionId: shortId(),
   conversationId: '',
   messages: [],
+  paymentReview: null,
   streamingText: '',
   isStreaming: false,
   phase: 'idle',
   loadingMessage: '',
-  streamingPreview: null,
   error: null,
-  deepThink: false,
   pendingImageFile: null,
   pendingImagePreview: null,
   isRecording: false,
@@ -173,10 +182,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   _abort: null,
   _requestId: 0,
 
-  setDeepThink: (v) => set({ deepThink: v }),
   clearError: () => set({ error: null }),
-  chatScrollTop: null,
-  setChatScrollTop: (v) => set({ chatScrollTop: v }),
 
   setPendingImage: (file) => {
     const prev = get().pendingImagePreview
@@ -202,11 +208,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       sessionId: shortId(),
       conversationId: '',
       messages: [],
+      paymentReview: null,
       streamingText: '',
       isStreaming: false,
       phase: 'idle',
       error: null,
-      chatScrollTop: null,
       pendingImageFile: null,
       pendingImagePreview: null,
       _abort: null,
@@ -231,7 +237,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     })
   },
 
-  send: async (query) => {
+  send: async (query, binding) => {
     const q = query.trim()
     const imageFile = get().pendingImageFile
     if (!q && !imageFile) return
@@ -260,7 +266,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       streamingText: '',
       error: null,
       loadingMessage: '欧米正在帮你找商品…',
-      streamingPreview: null,
       phase: 'searching',
       pendingImageFile: null,
       pendingImagePreview: null,
@@ -276,11 +281,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
         user_id: getEffectiveUserId(),
         conversation_id: get().conversationId,
         message: finalQuery,
+        turn_id: newTurnId(),
+        ...binding,
         cart_payment: true,
         image_url: imageUrl,
-        deep_think: get().deepThink,
       },
       {
+        onRetry: () => {
+          fullText = ''
+          if (get()._requestId === requestId) set({ streamingText: '' })
+        },
         onToken: (t) => {
           if (get()._requestId !== requestId) return
           fullText += t
@@ -290,25 +300,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         onStatus: (text) => {
           if (get()._requestId === requestId) set({ loadingMessage: text })
         },
-        onEvent: (type, payload) => {
-          if (get()._requestId !== requestId || !payload || typeof payload !== 'object') return
-          const data = payload as Record<string, unknown>
-          if (type === 'cart_changed') {
+        onEvent: (type) => {
+          if (get()._requestId === requestId && type === 'cart_changed') {
             void import('./cartStore').then(({ useCartStore }) => useCartStore.getState().loadCart())
-          } else if (type === 'recommendations') {
-            set({ streamingPreview: data as Partial<RecommendResponse> })
-          } else if (type === 'visual_result' || type === 'focus_analysis' || type === 'comparison') {
-            set((state) => ({
-              streamingPreview: {
-                ...(state.streamingPreview ?? {}),
-                ...(type === 'visual_result'
-                  ? {
-                      visual_result: data.visual_result as Record<string, unknown> | null | undefined,
-                      product_resolution: data.product_resolution as Record<string, unknown> | null | undefined,
-                    }
-                  : { [type]: data }),
-              },
-            }))
           }
         },
         onResult: (r) => {
@@ -326,7 +320,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (get()._requestId !== requestId) return
 
     const rd = resultData as RecommendResponse | null
-    const answer = fullText || rd?.answer || ''
+    const answer = rd?.answer || fullText
     const convId = rd?.conversation_id || ''
     if (!answer) {
       set({ isStreaming: false, streamingText: '', phase: 'idle', _abort: null })
@@ -337,10 +331,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => ({
       isStreaming: false,
       streamingText: '',
-      streamingPreview: null,
       phase: 'idle',
       _abort: null,
       messages: [...s.messages, assistantMsg],
+      paymentReview: assistantMsg.actions?.find(isPaymentReview)?.order_id ?? null,
       conversationId: convId || s.conversationId,
     }))
   },
@@ -360,7 +354,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       loadingMessage: compare
         ? `欧米正在为你横向比较「${title.slice(0, 15)}」…`
         : `欧米正在分析「${title.slice(0, 15)}」…`,
-      streamingPreview: null,
       phase: 'analyzing',
       _requestId: requestId,
     }))
@@ -374,15 +367,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         user_id: getEffectiveUserId(),
         conversation_id: get().conversationId,
         message: query,
+        turn_id: newTurnId(),
+        cart_payment: true,
         mode: compare ? 'same_category_comparison' : 'product_focused_analysis',
         target_product_id: productId,
-        // “问欧米”同样应尊重用户已开启的深度思考开关。此前这个入口漏传，
-        // 即使界面显示已开启也永远走普通单品路径。
-        deep_think: get().deepThink,
         // 单品分析默认不混入同类；用户点选“横向对比”时才明确授权扩展范围。
         allow_same_category_comparison: compare,
       },
       {
+        onRetry: () => {
+          fullText = ''
+          if (get()._requestId === requestId) set({ streamingText: '' })
+        },
         onToken: (t) => {
           if (get()._requestId !== requestId) return
           fullText += t
@@ -390,22 +386,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
         },
         onStatus: (text) => {
           if (get()._requestId === requestId) set({ loadingMessage: text })
-        },
-        onEvent: (type, payload) => {
-          if (get()._requestId !== requestId || !payload || typeof payload !== 'object') return
-          const data = payload as Record<string, unknown>
-          if (type === 'recommendations') set({ streamingPreview: data as Partial<RecommendResponse> })
-          else if (type === 'visual_result' || type === 'focus_analysis' || type === 'comparison') {
-            set((state) => ({ streamingPreview: {
-              ...(state.streamingPreview ?? {}),
-              ...(type === 'visual_result'
-                ? {
-                    visual_result: data.visual_result as Record<string, unknown> | null | undefined,
-                    product_resolution: data.product_resolution as Record<string, unknown> | null | undefined,
-                  }
-                : { [type]: data }),
-            } }))
-          }
         },
         onResult: (r) => {
           resultData = r
@@ -421,7 +401,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (get()._requestId !== requestId) return
 
     const rd = resultData as RecommendResponse | null
-    const answer = fullText || rd?.answer || ''
+    const answer = rd?.answer || fullText
     const convId = rd?.conversation_id || ''
     if (!answer) {
       set({ isStreaming: false, streamingText: '', phase: 'idle', _abort: null })
@@ -431,7 +411,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => ({
       isStreaming: false,
       streamingText: '',
-      streamingPreview: null,
       phase: 'idle',
       _abort: null,
       messages: [...s.messages, assistantMsg],
@@ -451,10 +430,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  loadConversation: async (conversationId) => {
+  loadConversation: async (conversationId, options) => {
     get()._abort?.()
     const requestId = get()._requestId + 1
-    set({ _requestId: requestId, isStreaming: false, streamingText: '', _abort: null })
+    set({ _requestId: requestId, isStreaming: false, streamingText: '', _abort: null, paymentReview: null })
     try {
       const res = await api.getConversationMessages(conversationId)
       const productsMap = res.products ?? {}
@@ -471,14 +450,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
             price: Number((p as Record<string, unknown>).price ?? 0),
             image_urls: ((p as Record<string, unknown>).image_urls as string[]) ?? [],
           }))
+        const shopCard = m.role === 'assistant' ? m.metadata?.shop_card : null
         return newMsg(m.role === 'user' ? 'user' : 'assistant', m.content, {
+          ...(m.message_id ? { id: m.message_id } : {}),
           products: prods,
+          shopCard: shopCard?.kind === 'product_payment' || shopCard?.kind === 'sku_picker' ? shopCard : null,
+          selectionUpdate: m.role === 'assistant' ? m.metadata?.selection_update : undefined,
+          actions: m.role === 'assistant' && Array.isArray(m.metadata?.actions)
+            ? m.metadata.actions.filter((action) => isPaymentReview(action)
+              || action.type === 'sku_selection' || action.type === 'payment_status_option') : null,
           imageUrl: m.image_url ? resolveImageUrl(m.image_url) : null,
         })
       })
       if (get()._requestId === requestId) set({ conversationId, sessionId: shortId(), messages: msgs, error: null })
     } catch (e) {
-      set({ error: e instanceof Error ? e.message : '加载对话失败' })
+      if (get()._requestId === requestId && !options?.silent) {
+        set({ error: e instanceof Error ? e.message : '加载对话失败' })
+      }
     }
   },
 

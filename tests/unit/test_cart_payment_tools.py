@@ -3,29 +3,19 @@
 import pytest
 
 from app.framework.tools import ToolContext
-from app.providers.tools.cart_payment import CONFIRM, QUOTE, STATUS, cart_payment_tools, payment_intent
+from app.providers.tools.cart_payment import CONFIRM, cart_payment_tools
+from app.services.chat_shopping_intent import _parse_decision
 
 
-@pytest.mark.parametrize(("message", "expected"), [
-    ("请帮我用支付宝结算购物车里的商品", QUOTE),
-    ("好的，我确认使用支付宝支付这笔购物车订单", CONFIRM),
-    ("查询支付结果", STATUS),
-    ("我已经付款了", STATUS),
-    ("不要给购物车付款", None),
-    ("确认支付？", None),
-    ("怎么在购物车支付", None),
-    ("把这款商品加入购物车", None),
-    # 确认语句不应被误判为报价
-    ("确认支付购物车", CONFIRM),
-    ("确认支付", CONFIRM),
-    ("确认付款", CONFIRM),
-    ("确认使用支付宝支付", CONFIRM),
-    # 纯报价不含确认词
-    ("结算购物车", QUOTE),
-    ("购物车结算", QUOTE),
-])
-def test_payment_intent_is_explicit(message, expected):
-    assert payment_intent(message) == expected
+def test_payment_model_output_can_reference_a_purchase_but_cannot_confirm_or_set_amount():
+    from pydantic import ValidationError
+
+    decision = '{"action":"payment.quote","purchase_scope":"product","product":["p2"],"quantity":2}'
+    intent = _parse_decision(decision)
+    assert (intent.purchase_scope, intent.product, intent.quantity) == ("product", ["p2"], 2)
+    for field in ('"_confirmed":true', '"amount_fen":1'):
+        with pytest.raises(ValidationError):
+            _parse_decision(decision[:-1] + ',' + field + '}')
 
 
 @pytest.mark.asyncio

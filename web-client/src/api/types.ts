@@ -215,6 +215,7 @@ export type ShopCard =
   | { kind: 'cart_summary'; payload: CartSummaryPayload }
   | { kind: 'sku_picker'; payload: SkuPickerPayload }
   | { kind: 'order_preview'; payload: OrderPreviewPayload }
+  | { kind: 'product_payment'; payload: ProductPaymentPayload }
   | { kind: 'order_created'; payload: OrderCreatedPayload }
 
 export interface CartItemSummary {
@@ -241,10 +242,17 @@ export interface SkuPickerPayload {
   product_id: string
   quantity?: number
   selection_id?: string
+  expires_at?: string
+  source?: 'cart' | 'purchase'
   title: string
   brand: string
   image_url: string
-  skus: Array<{ sku_id: string; label: string; price: number }>
+  skus: Array<{ sku_id: string; label: string; price: number; selection_option?: string }>
+}
+
+export interface SkuSelectionUpdate {
+  selection_id: string
+  sku_id?: string
 }
 
 export interface CheckoutOrderItem {
@@ -255,6 +263,13 @@ export interface CheckoutOrderItem {
   product_id?: string
   image_url?: string
   sku_label?: string
+}
+
+export interface ProductPaymentPayload {
+  order_id: string
+  item: OrderPreviewPayload['items'][number]
+  amount_fen: number
+  mode: 'demo' | 'sandbox' | 'production'
 }
 
 export interface OrderPreviewPayload {
@@ -304,8 +319,10 @@ export interface RecommendResponse {
   clarification_question?: string
   clarification_options?: Array<Record<string, unknown>> | null
   shop_action?: boolean
+  shop_status?: 'success' | 'needs_input' | 'rejected' | 'failed'
   actions?: Array<Record<string, unknown>> | null
   shop_card?: ShopCard | null
+  selection_update?: SkuSelectionUpdate
   retrieval_groups?: RetrievalGroup[]
 }
 
@@ -525,6 +542,7 @@ export interface ConversationMessage {
   image_url?: string | null
   product_refs: string[]
   evidence_refs: string[]
+  metadata?: { actions?: ChatAction[]; shop_card?: ShopCard; selection_update?: SkuSelectionUpdate }
   created_at: string
 }
 
@@ -611,8 +629,10 @@ export interface ChatAction {
   cart_item_id?: string
   quantity?: number
   checkout_url?: string
+  order_id?: string
   confirmation?: string
   selection_id?: string
+  selection_option?: string
 }
 
 export interface ClarificationOption {

@@ -4,10 +4,12 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
+from app.core.config import settings
 from app.core.identity import Actor, require_user, resolve_actor
 from app.repositories.pg_cart_repo import get_cart_repo
 from app.schemas.cart import CheckoutRequest
 from app.services.checkout_service import (
+    PRODUCTION_CHECKOUT_MESSAGE,
     default_address,
     order_created_card,
     order_preview_card,
@@ -31,6 +33,8 @@ def _selected_items(cart, item_ids: list[str]):
 @router.post("/api/checkout/preview")
 async def checkout_preview(req: CheckoutRequest = CheckoutRequest(), actor: Actor = Depends(resolve_actor)):
     actor = require_user(actor)
+    if settings.report_payment_mode == "production":
+        raise HTTPException(409, PRODUCTION_CHECKOUT_MESSAGE)
     cart = get_cart_repo().get_cart(actor.user_id)
     selected = _selected_items(cart, req.item_ids)
     if not selected:
@@ -50,6 +54,8 @@ async def checkout_preview(req: CheckoutRequest = CheckoutRequest(), actor: Acto
 @router.post("/api/checkout/submit")
 async def checkout_submit(req: CheckoutRequest = CheckoutRequest(), actor: Actor = Depends(resolve_actor)):
     actor = require_user(actor)
+    if settings.report_payment_mode == "production":
+        raise HTTPException(409, PRODUCTION_CHECKOUT_MESSAGE)
     cart = get_cart_repo().get_cart(actor.user_id)
     selected = _selected_items(cart, req.item_ids)
     if not selected:

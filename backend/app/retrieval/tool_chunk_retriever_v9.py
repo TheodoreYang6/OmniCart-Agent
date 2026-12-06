@@ -113,6 +113,18 @@ class ToolChunkRetrieverV9:
             hits = self._lexical_hits(query, filters)
         else:
             hits = await asyncio.to_thread(self._query_chunks, vector, query, filters, _explicit_terms(query, plan))
+            # 假性零召回保护：若带 sub_category / category 精确过滤导致 0 命中，先放宽二级类再放宽一级类重试，
+            # 保留价格预算硬约束，避免因口语品类与目录标签微小差异而空手返回。
+            if not hits and filters.get("sub_category"):
+                relaxed = {**filters, "sub_category": None}
+                hits = await asyncio.to_thread(self._query_chunks, vector, query, relaxed, _explicit_terms(query, plan))
+                if hits:
+                    filters = relaxed
+            if not hits and filters.get("category"):
+                relaxed = {**filters, "category": None, "sub_category": None}
+                hits = await asyncio.to_thread(self._query_chunks, vector, query, relaxed, _explicit_terms(query, plan))
+                if hits:
+                    filters = relaxed
         candidates = self._aggregate(hits, filters)
         # 本地 rerank 是压缩层，不可用时沿聚合顺序继续。每次只处理 24 件的紧凑文档。
         reranked = await self._rerank(query, candidates[:24])

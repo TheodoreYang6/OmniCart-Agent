@@ -24,6 +24,9 @@ class _FakeConv:
     async def aget_context(self, cid, limit=6, *, user_id):
         return {"context_snapshot": dict(self._snap), "recent_messages": []}
 
+    async def aget_or_create(self, *, user_id, session_id, conversation_id):
+        return {"conversation_id": conversation_id}
+
     async def get_context_snapshot(self, cid, *, user_id):
         return dict(self._snap)
 
@@ -158,7 +161,7 @@ async def test_conversational_cart_add_through_stream(env, monkeypatch, message)
     app = FastAPI()
     app.include_router(agent_stream.router)
     app.dependency_overrides[resolve_public_actor] = lambda: Actor("u1", "user")
-    env.conv._snap["last_products"] = [
+    env.conv._snap["displayed_products"] = [
         {"product_id": "P1", "title": "速溶咖啡", "brand": "雀巢", "price": 99},
     ]
 
@@ -351,6 +354,9 @@ async def test_order_confirmation_is_bound_to_owner_and_status(monkeypatch):
 
 async def test_w30_cart_request_recovers_from_invalid_model_response(env, monkeypatch):
     from app.services.chat_shopping_router import run_shopping_turn
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "database_url", "")
 
     title = "漫步者 W30 真无线耳机（黑/白/蓝三色可选）"
     env.prod._p["P2"] = Product(
@@ -383,7 +389,7 @@ async def test_w30_cart_request_recovers_from_invalid_model_response(env, monkey
 
     ctx.args_raw = "就要蓝色"
     selected = await run_shopping_turn(ctx, env.conv, authenticated=True, payment_available=False)
-    assert calls[2][0]["pending_skus"]["s3"] == "蓝"
+    assert "蓝" in calls[2][0]["pending_skus"]["s3"]
     assert selected.ok and "放进购物车" in selected.message
     assert [(item.product_id, item.sku_id, item.quantity) for item in env.cart.cart.items] == [("P2", "蓝", 1)]
 

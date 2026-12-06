@@ -41,6 +41,11 @@ capabilities:
     temperature: 0.1
     max_tokens: 512
 
+  omi_react:                # 纯血受控 Omi ReAct 主大脑（兼顾工具调用与自然人性化对话输出）
+    model: deepseek-v4-flash
+    temperature: 0.45
+    max_tokens: 1536
+
   planning:                 # LLM Planner（执行计划编排，封闭能力词表 JSON 输出）
     model: deepseek-v4-flash
     temperature: 0.1

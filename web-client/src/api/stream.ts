@@ -15,8 +15,14 @@ export interface StreamRequest {
   target_product_id?: string | null
   allow_same_category_comparison?: boolean
   exec_mode?: string
+  /** @deprecated 普通模式与深度思考已合并为统一自适应受控架构，后端静默兼容此字段 */
   deep_think?: boolean
   cart_payment?: boolean
+  turn_id?: string
+  selection_id?: string
+  selection_option?: string
+  payment_order_id?: string
+  check_payment_order?: boolean
 }
 
 export type StreamFinishReason = 'complete' | 'aborted' | 'error'
@@ -26,8 +32,9 @@ export interface StreamHandlers {
   onStatus?: (text: string) => void
   onResult?: (result: RecommendResponse) => void
   onError?: (message: string) => void
+  onRetry?: () => void
   onDone?: (reason: StreamFinishReason) => void
-  /** All protocol v1 events, including early cards/visual/comparison payloads. */
+  /** All protocol v1 events, including visual and final card payloads. */
   onEvent?: (type: string, payload: unknown) => void
 }
 
@@ -55,7 +62,8 @@ export function connectStream(
   }
 
   const done = (async (): Promise<StreamFinishReason> => {
-    try {
+    let hasResult = false
+    const attempt = async () => {
       const resp = await fetch(apiUrl('/api/recommend/stream'), {
         method: 'POST',
         headers: {
@@ -92,7 +100,10 @@ export function connectStream(
         if (event.type === 'token') handlers.onToken?.(messageFromData(event.data, ''))
         else if (event.type === 'status' || event.type === 'stage') handlers.onStatus?.(messageFromData(event.data, ''))
         else if (event.type === 'result') {
-          try { handlers.onResult?.(JSON.parse(event.data) as RecommendResponse) }
+          try {
+            handlers.onResult?.(JSON.parse(event.data) as RecommendResponse)
+            hasResult = true
+          }
           catch { handlers.onError?.('服务返回了无效的结果数据') }
         } else if (event.type === 'error') {
           handlers.onError?.(messageFromData(event.data, '服务异常'))
@@ -110,6 +121,18 @@ export function connectStream(
       }
       buffer += decoder.decode()
       parseSseFrames(buffer, true).events.forEach(dispatch)
+      if (req.turn_id && !hasResult && finishReason === 'complete' && !controller.signal.aborted) {
+        throw new Error('连接中断，未收到完整结果')
+      }
+    }
+    try {
+      try {
+        await attempt()
+      } catch (error) {
+        if (!req.turn_id || hasResult || controller.signal.aborted || finishReason !== 'complete') throw error
+        handlers.onRetry?.()
+        await attempt()
+      }
     } catch (error) {
       if (controller.signal.aborted) finishReason = 'aborted'
       else {

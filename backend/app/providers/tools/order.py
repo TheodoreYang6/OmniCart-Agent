@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import logging
 
+from app.core.config import settings
 from app.framework.tools.protocols import Tool, ToolContext, ToolResult, ToolSpec
+from app.services.checkout_service import PRODUCTION_CHECKOUT_MESSAGE
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +77,8 @@ class OrderSubmitTool(Tool):
     )
 
     async def run(self, ctx: ToolContext, items: list | None = None, address: dict | None = None) -> ToolResult:
+        if settings.report_payment_mode == "production":
+            return ToolResult(ok=False, message=PRODUCTION_CHECKOUT_MESSAGE)
         items = items or []
         if not items:
             return ToolResult(ok=False, message="没有找到要下单的商品～")
@@ -309,6 +313,8 @@ class OrderPayTool(Tool):
     async def run(
         self, ctx: ToolContext, order_id: str = "", method: str = "mock", expected_status: str | None = None,
     ) -> ToolResult:
+        if settings.report_payment_mode == "production":
+            return ToolResult(ok=False, message=PRODUCTION_CHECKOUT_MESSAGE)
         if not order_id:
             return ToolResult(ok=False, message="请指定要支付的订单～")
         try:

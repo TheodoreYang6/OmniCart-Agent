@@ -13,6 +13,7 @@ from app.prompts.api_prompts import build_order_summary_prompt
 logger = logging.getLogger(__name__)
 
 _ETA = "2-3天"
+PRODUCTION_CHECKOUT_MESSAGE = "正式订单请从购物车或对话发起支付宝结算。"
 
 
 def normalize_items(items: list[dict]) -> list[dict]:

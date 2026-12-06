@@ -3,6 +3,7 @@ import type { OrderPreviewPayload } from './types'
 
 export interface CartPayment {
   order_id: string
+  conversation_id?: string | null
   amount_fen: number
   status: 'quoted' | 'pending' | 'paid' | 'closed' | 'refunded' | 'partially_refunded'
   refunded_fen: number
@@ -11,6 +12,8 @@ export interface CartPayment {
   cancel_requested: boolean
   trade_no: string | null
   checkout_url?: string | null
+  direct_purchase?: boolean
+  local_query_only?: boolean
   items: OrderPreviewPayload['items']
   address: OrderPreviewPayload['address']
 }
@@ -27,13 +30,14 @@ const path = (id: string) => `${base}/orders/${encodeURIComponent(id)}`
 const confirmed = { method: 'POST', body: { confirmed: true } }
 
 export const cartPayments = {
-  service: () => request<{ enabled: boolean; can_view_orders: boolean }>(`${base}/service`),
+  service: () => request<{ enabled: boolean; mode: CartPayment['mode'] | 'disabled'; can_view_orders: boolean }>(`${base}/service`),
   active: () => request<CartPayment | null>(`${base}/active`),
   cancellations: () => request<CartPaymentCancellation[]>(`${base}/cancellations`),
   quote: (item_ids: string[]) => request<CartPayment>(`${base}/orders`, { method: 'POST', body: { item_ids } }),
   get: (id: string) => request<CartPayment>(path(id)),
   confirm: (id: string) => request<CartPayment>(`${path(id)}/confirm`, confirmed),
   refresh: (id: string) => request<CartPayment>(`${path(id)}/refresh`, { method: 'POST' }),
+  requote: (id: string) => request<CartPayment>(`${path(id)}/requote`, { method: 'POST' }),
   cancel: (id: string) => request<CartPayment>(`${path(id)}/cancel`, confirmed),
   demoPay: (id: string) => request<CartPayment>(`${path(id)}/demo-pay`, confirmed),
 }

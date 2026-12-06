@@ -67,15 +67,21 @@ class AlipayReportGateway:
         self.notify_url = settings.alipay_notify_url
         origin = urlsplit(self.origin)
         notify = urlsplit(self.notify_url)
+        self.local_query_only = (
+            mode == "production" and settings.alipay_local_query_only and origin.scheme == "http"
+            and origin.hostname in {"127.0.0.1", "localhost", "::1"} and not self.notify_url
+        )
+        if mode == "production" and settings.alipay_local_query_only and not self.local_query_only:
+            raise ValueError("Local query only requires a loopback Web origin and an empty notify URL")
         if not self.app_id.isascii() or not self.app_id.isdecimal():
             raise ValueError("ALIPAY_APP_ID must be a numeric app ID")
         if not self.seller_id.isascii() or not self.seller_id.isdecimal():
             raise ValueError("ALIPAY_SELLER_ID must be the numeric merchant PID")
         sandbox_local = mode == "sandbox" and origin.scheme == "http" and origin.hostname in {"127.0.0.1", "localhost"}
         if (not origin.hostname or origin.path or origin.query or origin.fragment or origin.username
-                or not (origin.scheme == "https" or sandbox_local)):
+                or not (origin.scheme == "https" or sandbox_local or self.local_query_only)):
             raise ValueError("ALIPAY_WEB_ORIGIN must be the Web origin")
-        if mode == "production" or self.notify_url:
+        if (mode == "production" and not self.local_query_only) or self.notify_url:
             if (notify.scheme != "https" or not notify.hostname or notify.username or notify.query or notify.fragment
                     or notify.path != "/api/report-payments/alipay/notify"):
                 raise ValueError("ALIPAY_NOTIFY_URL must be the HTTPS payment notification endpoint")
@@ -114,17 +120,22 @@ class AlipayReportGateway:
             result_path = f"/{page}?payment={order.order_id}"
         else:
             result_path = f"/reports?order={order.order_id}"
+        subject = "欧米购物车订单" if is_cart else REPORT_TITLE
+        if is_cart and "purchase" in getattr(order, "report", {}):
+            subject = str(order.report["items"][0]["title"])[:90]
+            if order.channel == "agent":
+                result_path += "&checkout=product"
         params = self._parameters(
             "alipay.trade.page.pay",
             {
                 "out_trade_no": order.order_id,
                 "total_amount": f"{order.amount_fen // 100}.{order.amount_fen % 100:02}",
-                "subject": "欧米购物车订单" if is_cart else REPORT_TITLE,
+                "subject": subject,
                 "product_code": "FAST_INSTANT_TRADE_PAY",
                 "time_expire": order.expires_at.astimezone(_SHANGHAI).strftime("%Y-%m-%d %H:%M:%S"),
             },
             notify_url=self.notify_url,
-            return_url=f"{self.origin}{result_path}&return=alipay",
+            return_url="" if self.local_query_only else f"{self.origin}{result_path}&return=alipay",
         )
         return f"{self.endpoint}?{urlencode(params)}"
 

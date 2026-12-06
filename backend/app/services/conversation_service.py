@@ -286,12 +286,12 @@ class ConversationService:
 
     async def aupdate_context_snapshot(self, conversation_id: str, snapshot_update: dict, *, user_id: str) -> None:
         """合并更新 context_snapshot (兼容旧调用方)。"""
-        snapshot = await self.get_context_snapshot(conversation_id, user_id=user_id)
-        snapshot.update(snapshot_update)
+        snapshot = await self._repo.apatch_context_snapshot(conversation_id, user_id, snapshot_update)
         self._snapshot_cache[user_id, conversation_id] = snapshot
-        await self._persist_snapshot(conversation_id, snapshot, user_id=user_id)
 
-    async def apersist_answer_context(self, *, conversation_id: str, user_id: str, state, answer: str) -> None:
+    async def apersist_answer_context(self, *, conversation_id: str, user_id: str, state, answer: str,
+                                      displayed_products: list[dict] | None = None, focus: dict | None = None,
+                                      displayed_message_id: str = "") -> None:
         """提交一份 versioned checkpoint，并同步维护旧 snapshot 的只读兼容投影。"""
         if not conversation_id:
             return
@@ -312,6 +312,8 @@ class ConversationService:
                             "product_id": pid, "title": str(p.get("title", ""))[:60],
                             "brand": p.get("brand", ""), "price": p.get("price", 0),
                         })
+                if displayed_products is not None:
+                    products = displayed_products
                 c = getattr(state, "constraints", None)
                 constraints = {
                     key: value for key, value in {
@@ -324,8 +326,9 @@ class ConversationService:
                         "exclude_tags": getattr(c, "exclude_tags", None),
                     }.items() if value not in (None, "", [], 0)
                 }
-                focus = {}
-                if getattr(state, "focus_product_id", ""):
+                if focus is None:
+                    focus = {}
+                if not focus and getattr(state, "focus_product_id", ""):
                     focus = {"product_id": state.focus_product_id}
                 shopping_state = {
                     "topic": getattr(state, "intent", "") or "recommend",
@@ -359,8 +362,9 @@ class ConversationService:
                     "current_turn": constraints,
                     "focus_product": focus,
                 }
-                self._snapshot_cache[user_id, conversation_id] = compat
-                await self._persist_snapshot(conversation_id, compat, user_id=user_id)
+                if displayed_products:
+                    compat.update(displayed_products=displayed_products, display_message_id=displayed_message_id)
+                await self.aupdate_context_snapshot(conversation_id, compat, user_id=user_id)
             except Exception as exc:  # migration may not yet be applied during a rolling deploy
                 logger.debug("context checkpoint persist skipped: %s", exc)
 
@@ -408,6 +412,8 @@ class ConversationService:
                 {
                     "role": m.role,
                     "content": m.content[:300],
+                    "message_id": m.message_id,
+                    "metadata": m.extra_data or {},
                     "product_refs": m.product_refs or [],
                     "created_at": m.created_at.isoformat() if m.created_at else "",
                 }
@@ -427,6 +433,8 @@ class ConversationService:
                 {
                     "role": m.role,
                     "content": m.content[:300],
+                    "message_id": m.message_id,
+                    "metadata": m.extra_data or {},
                     "product_refs": m.product_refs or [],
                     "created_at": m.created_at.isoformat() if m.created_at else "",
                 }

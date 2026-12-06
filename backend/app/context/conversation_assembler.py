@@ -14,6 +14,7 @@ from typing import Any
 
 from app.framework.context import create_token_estimator
 from app.repositories.conversation_repo import get_conversation_repo
+from app.verification.response_prices import catalog_amount, format_amount, sku_amount
 
 
 _BUDGET = 2800
@@ -69,10 +70,64 @@ class AnswerContext:
 class ConversationContextAssembler:
     """Build one context projection shared by standard and deep response paths."""
 
+    async def load_chat_turn(self, conv, *, user_id: str, conversation_id: str, session_id: str,
+                             turn_id: str = "") -> dict:
+        from app.services.session_turn_buffer import get_session_turn_buffer
+
+        cached = get_session_turn_buffer().get_snapshot(
+            session_id, user_id=user_id, conversation_id=conversation_id,
+        )
+        if not conv or not conversation_id:
+            return {"snapshot": cached, "recent": cached.get("messages", [])[-6:]}
+        try:
+            history = await conv.aget_context(conversation_id, limit=12, user_id=user_id)
+        except Exception:
+            return {"snapshot": {}, "recent": cached.get("messages", [])[-6:]}
+        recent = [
+            row for row in history.get("recent_messages") or []
+            if not turn_id or row.get("metadata", {}).get("turn_id") != turn_id
+        ]
+        snapshot = dict(history.get("context_snapshot") or {})
+        display = next((row for row in reversed(recent)
+                        if row.get("role") == "assistant" and (
+                            row.get("metadata", {}).get("displayed_products") or row.get("product_refs"))), None)
+        if display:
+            products = display.get("metadata", {}).get("displayed_products")
+            if not products:
+                from app.repositories.product_repo import get_product_repo
+
+                repo = get_product_repo()
+                products = []
+                for product_id in display["product_refs"][:10]:
+                    product = repo.get_by_id(product_id)
+                    # Preserve ordinal positions even when a catalog entry disappeared.
+                    products.append({"product_id": product_id, "title": product.title,
+                                     "brand": product.brand, "price": product.base_price} if product else
+                                    {"product_id": product_id, "title": "已下架商品"})
+            snapshot["last_products"] = products
+            snapshot["display_message_id"] = display.get("message_id")
+            snapshot["focus_product"] = display.get("metadata", {}).get("focus_product") or {}
+        elif "displayed_products" in snapshot:
+            snapshot["last_products"] = snapshot["displayed_products"]
+            snapshot["display_message_id"] = snapshot.get("display_message_id")
+        else:
+            snapshot["last_products"] = []
+        return {
+            "snapshot": snapshot,
+            "recent": [
+                {"role": row["role"], "content": row.get("content", "")}
+                for row in recent[-6:] if row.get("role") in {"user", "assistant"}
+            ] or cached.get("messages", [])[-6:],
+        }
+
     async def assemble(self, state) -> AnswerContext:
         checkpoint: dict[str, Any] = {}
         messages: list[Any] = []
-        if state.conversation_id:
+        chat_context = getattr(state, "chat_context", None)
+        if chat_context is not None:
+            snapshot = chat_context["snapshot"]
+            checkpoint = {"summary": snapshot.get("conversation_summary", ""), "shopping_state": snapshot}
+        elif state.conversation_id:
             repo = get_conversation_repo()
             try:
                 checkpoint_model, messages = await asyncio.gather(
@@ -104,6 +159,10 @@ class ConversationContextAssembler:
             sections.append(("checkpoint", "[已确认的会话状态]", checkpoint_text))
         history_messages = self._messages_after_checkpoint(messages, checkpoint)
         history_text = self._recent_turns(history_messages, state.user_query)
+        if chat_context is not None:
+            history_text = self._recent_turns_from_dicts(chat_context["recent"], "")
+        elif not history_text and getattr(state, "recent_turns", None):
+            history_text = self._recent_turns_from_dicts(state.recent_turns, state.user_query)
         if history_text:
             sections.append(("history", "[最近完整对话]", history_text))
         recommendation_text = self._recommendations(state)
@@ -200,6 +259,9 @@ class ConversationContextAssembler:
         c = state.constraints
         plan = state.retrieval_plan
         bits = [f"用户现在说：{_clip(state.user_query, 360)}"]
+        rewritten = str(_get(plan, "rewritten_query", "") or "").strip()
+        if rewritten and rewritten != (state.user_query or "").strip():
+            bits.append(f"结合上文理解的实际导购需求：{_clip(rewritten, 160)}")
         if state.intent:
             bits.append(f"意图：{state.intent}")
         constraints = []
@@ -256,6 +318,32 @@ class ConversationContextAssembler:
         return "\n".join(lines)
 
     @staticmethod
+    def _recent_turns_from_dicts(turns: list[dict[str, Any]], current_query: str) -> str:
+        """兼容游客短期会话缓冲（list[dict]）的近期完整对话渲染。"""
+        pairs: list[tuple[str, str]] = []
+        pending_user: str | None = None
+        for msg in turns or []:
+            if not isinstance(msg, dict):
+                continue
+            role = str(msg.get("role") or "")
+            content = str(msg.get("content") or "").strip()
+            if not content:
+                continue
+            if role == "user":
+                if content == (current_query or "").strip():
+                    pending_user = None
+                else:
+                    pending_user = content
+            elif role == "assistant" and pending_user is not None:
+                pairs.append((pending_user, content))
+                pending_user = None
+        lines: list[str] = []
+        for user_text, assistant_text in pairs[-3:]:
+            lines.append("用户：" + _clip(user_text, 180))
+            lines.append("欧米：" + _clip(assistant_text, 240))
+        return "\n".join(lines)
+
+    @staticmethod
     def _recommendations(state) -> str:
         product_by_id = {p.get("product_id"): p for p in (state.retrieved_products or []) if p.get("product_id")}
         brief_by_id = {b.get("product_id"): b for b in (state.recommendation_brief or [])}
@@ -268,18 +356,28 @@ class ConversationContextAssembler:
         lines = []
         primary_ids = list(state.primary_product_ids or [])[:3]
         if primary_ids:
-            lines.append(f"回答覆盖要求：本轮有 {len(primary_ids)} 款首选；必须逐一介绍，不能只写第一款。")
-        for pid in primary_ids:
+            lines.append(f"本轮有 {len(primary_ids)} 款首选。按用户的问题选择说明哪些商品，给出实际取舍。")
+        for index, pid in enumerate(primary_ids, 1):
             p, b = product_by_id.get(pid, {}), brief_by_id.get(pid, {})
             if not p:
                 continue
             role = role_by_id.get(str(pid)) or p.get("group_role") or ""
             group_prefix = f"[{role}] " if role else ""
+            card_name = f"第{index}款" if len(primary_ids) > 1 else "当前商品"
+            amount = catalog_amount(p.get("price"))
+            price = f"｜卡片价 {format_amount(amount)} [[价:{index}]]" if amount is not None else ""
             lines.append(
-                f"首选 {group_prefix}[{pid}] {_display_product_name(p)}｜¥{p.get('price', 0)}"
+                f"{card_name} {group_prefix}[{pid}] {_display_product_name(p)}{price}"
                 f"｜{b.get('why_it_fits') or p.get('card_reason') or '与本轮需求接近'}"
                 f"｜{b.get('caution') or '注意：以商品详情为准'}"
             )
+            for sku_index, sku in enumerate((p.get("skus") or [])[:3], 1):
+                if not isinstance(sku, dict):
+                    continue
+                label = " / ".join(str(value) for value in (sku.get("properties") or {}).values() if value)
+                variant_amount = sku_amount(p, sku)
+                if label and variant_amount is not None:
+                    lines.append(f"{card_name}规格 {_clip(label, 35)} {format_amount(variant_amount)} [[价:{index}:{sku_index}]]")
         missing_groups = []
         for group in state.retrieval_groups or []:
             if _get(group, "status", "") not in {"missing", "failed"}:

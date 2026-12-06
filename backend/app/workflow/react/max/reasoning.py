@@ -111,7 +111,15 @@ async def invoke_llm(state: WorkflowState) -> WorkflowState:
 
     t0 = time.perf_counter()
     if not state.deliberation.is_active() and state.round_no == 1:
-        todos = await _make_plan(state)
+        # 优先复用 Router 已拆出的 sub_queries 作为 todo，避免重复调用一次规划 LLM
+        sub_queries = state.retrieval_plan.sub_queries or []
+        if sub_queries:
+            todos = [
+                {"id": f"t{i}", "desc": f"检索{sq.role or sq.query}"[:120], "done": False}
+                for i, sq in enumerate(sub_queries[:5], 1)
+            ]
+        else:
+            todos = await _make_plan(state)
         if todos:
             state.deliberation.todos = todos
             state.deliberation.plan_status = "in_progress"

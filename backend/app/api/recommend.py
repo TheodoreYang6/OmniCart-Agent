@@ -253,8 +253,8 @@ def _parse_constraints(query: str) -> dict:
 
 @router.post("/api/recommend/v2", response_model=RecommendResponse)
 async def recommend_v2(req: RecommendRequest, actor: Actor = Depends(resolve_public_actor)):
-    """V2 Agent Workflow: Router → Retrieval → Decision → Response"""
-    from app.workflow.graph import run_workflow
+    """V2 Agent Workflow: 纯血受控 Omi ReAct 主架构（与 /api/recommend/stream 同源）。"""
+    from app.workflow.omi_react_agent import run_omi_react_agent as run_workflow
     from app.services.conversation_service import get_conversation_service
     import logging
     _log = logging.getLogger(__name__)

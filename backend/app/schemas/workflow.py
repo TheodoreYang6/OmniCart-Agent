@@ -31,6 +31,7 @@ class RetrievalPlan(BaseModel):
     rating_min: float | None = None  # 口碑下限（avg_rating 服务端过滤，spec omni-harness D3）
     chunk_focus: str | None = None  # 聚焦块类型 rev/faq（原子检索：只搜评价/FAQ 块）
     # 单目标也采用与 sub_queries 一致的字段，供 shopping.search 一次调用直接消费。
+    rewritten_query: str = ""
     entity_terms: list[str] = Field(default_factory=list)
     must_constraints: list[str] = Field(default_factory=list)
     soft_preferences: list[str] = Field(default_factory=list)
@@ -106,10 +107,14 @@ class WorkflowState(BaseModel):
     """LangGraph 工作流全局状态"""
     session_id: str = ""
     user_id: str = ""  # V2: 关联用户长期偏好记忆
+    chat_context: dict | None = None
     conversation_id: str = ""  # P0: 可恢复聊天线程
     mode: str = "standard"  # P2-1 三档派发: lite(跳LLM轻链路)/standard/max(动态编排)，替代 [FAST_MODE] magic string
     user_query: str = ""
     user_query_original: str | None = None  # 保存原始 query（memory hints 注入前）
+    # 近期完整对话轮次（[{"role": "user"|"assistant", "content": "..."}]）：
+    # 登录用户从会话历史加载，游客从短期内存缓冲加载，供 Router 与 Response 保持多轮连贯。
+    recent_turns: list[dict] = Field(default_factory=list)
     # 迁移期兼容字段：只承载追问/检索阶段的短约束，不能写入工具全文，也不是最终
     # 回答模型的上下文来源。终稿统一由 ConversationContextAssembler 构建。
     context_prompt: str = ""
@@ -202,10 +207,14 @@ class WorkflowState(BaseModel):
     tool_budget: dict = Field(default_factory=dict)
     tool_runtime_stop_reason: str = ""
     allow_tool_writes: bool = True
-    tool_runtime_mode: str = ""  # "normal" | "deep"，为空时兼容旧调用方
+    tool_runtime_mode: str = ""  # "normal" | "deep" | "adaptive"，为空时兼容旧调用方
     # 仅在受控 ToolRuntime 的隔离快照中使用；关联 Router 分组与工具结果。
     # 不进入模型上下文或客户端协议。
     tool_runtime_group_id: str = ""
+    # 自适应统一架构观测状态：记录门控是否触发了按需补充循环及识别到的缺口。
+    adaptive_refined: bool = False
+    adaptive_gaps: list[str] = Field(default_factory=list)
+    adaptive_refine_rounds: int = 0
     answer_draft: str = ""  # 循环内产出的终稿草案（finalize 才落到 answer）
     # 工具产出的交互动作（sku_option 规格选择 / address_form / quick_reply）。
     # 必须逐轮累计并透传给前端：不透传会让多规格商品加购时的规格选择按钮消失，

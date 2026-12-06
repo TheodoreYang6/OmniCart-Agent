@@ -10,6 +10,7 @@ from fastapi import HTTPException
 
 from app.core.config import settings
 from app.framework.tools import ToolContext, ToolResult
+from app.services.checkout_service import PRODUCTION_CHECKOUT_MESSAGE
 
 _LABELS = {"order.cancel": "确认取消订单", "order.pay": "确认模拟付款"}
 
@@ -30,6 +31,8 @@ async def _owned_simulated_order(user_id: str, order_id: str) -> dict:
 
 
 async def offer_order_confirmation(user_id: str, action: str, order_id: str) -> ToolResult:
+    if action == "order.pay" and settings.report_payment_mode == "production":
+        return ToolResult(ok=False, message=PRODUCTION_CHECKOUT_MESSAGE)
     try:
         order = await _owned_simulated_order(user_id, order_id)
     except HTTPException as exc:

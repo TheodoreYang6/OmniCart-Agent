@@ -5,6 +5,7 @@ because messages are facts that must survive restarts.
 """
 
 import uuid
+from hashlib import sha256
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -121,6 +122,22 @@ class ConversationRepository:
 
     # ---- Message CRUD ----
 
+    async def apatch_context_snapshot(self, conversation_id: str, user_id: str, updates: dict) -> dict:
+        gen = self._aget_session()
+        session = await anext(gen)
+        try:
+            conversation = await session.scalar(select(ConversationModel).where(
+                ConversationModel.conversation_id == conversation_id, ConversationModel.user_id == user_id,
+            ).with_for_update())
+            if conversation is None:
+                raise LookupError("Conversation not found")
+            snapshot = {**(conversation.context_snapshot or {}), **updates}
+            conversation.context_snapshot = snapshot
+            await session.commit()
+            return snapshot
+        finally:
+            await gen.aclose()
+
     async def aappend_message(self, conversation_id: str, user_id: str, session_id: str,
                               role: str, content: str, image_url: str | None = None,
                               product_refs: list | None = None, evidence_refs: list | None = None,
@@ -135,10 +152,18 @@ class ConversationRepository:
             conv = conv_result.scalar_one_or_none()
             if conv is None:
                 raise LookupError("Conversation not found")
+            turn_id = (metadata or {}).get("turn_id")
+            message_id = _new_id("MSG")
+            if turn_id:
+                digest = sha256(f"{user_id}:{conversation_id}:{role}:{turn_id}".encode()).hexdigest()
+                message_id = f"MSG-{digest[:48]}"
+                existing = await session.get(ConversationMessageModel, message_id)
+                if existing:
+                    return existing
             conv.updated_at = _utcnow()
 
             msg = ConversationMessageModel(
-                message_id=_new_id("MSG"),
+                message_id=message_id,
                 conversation_id=conversation_id,
                 user_id=user_id,
                 session_id=session_id,

@@ -25,6 +25,7 @@ class ReportOrderModel(Base):
     user_id: Mapped[str] = mapped_column(String(64), index=True)
     kind: Mapped[str] = mapped_column(String(16), default="report", server_default="report")
     chat_session_id: Mapped[str | None] = mapped_column(String(64))
+    conversation_id: Mapped[str | None] = mapped_column(String(64), index=True)
     amount_fen: Mapped[int] = mapped_column(BigInteger)
     refunded_fen: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     channel: Mapped[str] = mapped_column(String(16))

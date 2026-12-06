@@ -40,7 +40,7 @@ def test_answer_context_keeps_current_contract_and_primary_only():
     assert "scratchpad" not in context.text
     assert "p1" in context.text
     assert "p2" not in context.text  # evidence and product delivery only include locked primary
-    assert "回答覆盖要求：本轮有 1 款首选" in context.text
+    assert "本轮有 1 款首选。按用户的问题选择说明" in context.text
     assert context.manifest["version"] == "answer_context_v1"
 
 

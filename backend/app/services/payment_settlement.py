@@ -1,5 +1,6 @@
 """Shared payment processing for report and cart orders."""
 
+import logging
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 
@@ -15,6 +16,7 @@ from app.services.alipay_report_gateway import get_alipay_report_gateway
 from app.services.cart_payment import fulfill_cart, lock_buyer
 
 PAID_STATES = {"TRADE_SUCCESS", "TRADE_FINISHED"}
+logger = logging.getLogger(__name__)
 
 
 def _provider():
@@ -145,6 +147,7 @@ async def _refresh(session: AsyncSession, order_id: str, user_id: str, kind: str
             await provider.close(order_id)
             result = await provider.query(order_id)
     except (ValueError, httpx.HTTPError):
+        logger.info("Alipay lookup unavailable: %s (cancel=%s)", order_id, cancel)
         if cancel:
             return await _order(session, order_id, user_id, kind=kind)
         raise HTTPException(502, "暂时无法核实支付宝交易，请稍后查询") from None
@@ -164,6 +167,7 @@ async def _refresh(session: AsyncSession, order_id: str, user_id: str, kind: str
         await session.commit()
     except IntegrityError:
         raise HTTPException(409, "支付宝交易号已关联其他订单") from None
+    logger.info("Alipay lookup reconciled: %s (%s)", order_id, order.status)
     return order
 
 

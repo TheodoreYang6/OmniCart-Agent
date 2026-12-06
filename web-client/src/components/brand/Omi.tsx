@@ -24,7 +24,7 @@ export type OmiExpression =
   | 'thinking'   // 思考中 —— 检索/推理阶段
   | 'wink'       // 眨眼 —— 加购/下单成功
   | 'sleepy'     // 打瞌睡 —— 空闲态
-  | 'search'     // 搜索中 —— 深度思考多轮检索
+  | 'search'     // 搜索中 —— 自适应多轮检索
   | 'surprised'  // 惊讶 —— 零结果 / 无匹配
   | 'pleading'   // 撒娇 —— 引导登录 / 请求补充需求
   | 'smug'       // 得意 —— 订单完成

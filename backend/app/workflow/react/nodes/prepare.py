@@ -120,28 +120,40 @@ async def prepare(state: WorkflowState) -> WorkflowState:
             state.tool_runtime_stop_reason = "已锁定同型号变体，可直接说明版本差异"
             state.transition = "finalize"
 
-    # QU V2：结构化意图理解注入（与 workflow 同缓存 key，同 query 零成本）
-    try:
-        from app.agents.router_agent import aunderstand_query
-
-        qu = await aunderstand_query(state.user_query) or {}
-        intent = qu.get("intent") or ""
-        if intent and not state.intent:
-            # intent 必须**无条件**落到 state：ResponseAgent 的闲聊分支门控是
-            # `state.intent == "chitchat"`，早先这里把 chitchat 排除在赋值之外，
-            # 导致深度思考路径下"你好"永远走不进闲聊分支，只能由无商品的模板兜底。
-            state.intent = intent
-        if intent and intent != "chitchat":
-            # 提示注入才需要排除闲聊：闲聊没有子目标可拆，注入只会干扰。
-            parts = [f"intent={intent}"]
-            roles = [str(s.get("role") or s.get("query") or "")
-                     for s in (qu.get("sub_queries") or []) if isinstance(s, dict)]
-            roles = [r for r in roles if r]
+    # QU V2：若前置 Router 已写入 intent/retrieval_plan，直接复用，不再二次调用 LLM
+    if state.intent:
+        if state.intent != "chitchat":
+            parts = [f"intent={state.intent}"]
+            roles = [
+                str(s.role or s.query or "")
+                for s in (state.retrieval_plan.sub_queries or [])
+                if (s.role or s.query)
+            ]
             if roles:
                 parts.append("子目标：" + "/".join(roles) + "（分别检索后逐组说明）")
             first_user = "[意图理解] " + "；".join(parts) + "\n" + first_user
-    except Exception:  # noqa: BLE001
-        logger.debug("QU injection skipped", exc_info=True)
+    else:
+        try:
+            from app.agents.router_agent import aunderstand_query
+
+            qu = await aunderstand_query(state.user_query) or {}
+            intent = qu.get("intent") or ""
+            if intent and not state.intent:
+                # intent 必须**无条件**落到 state：ResponseAgent 的闲聊分支门控是
+                # `state.intent == "chitchat"`，早先这里把 chitchat 排除在赋值之外，
+                # 导致深度思考路径下"你好"永远走不进闲聊分支，只能由无商品的模板兜底。
+                state.intent = intent
+            if intent and intent != "chitchat":
+                # 提示注入才需要排除闲聊：闲聊没有子目标可拆，注入只会干扰。
+                parts = [f"intent={intent}"]
+                roles = [str(s.get("role") or s.get("query") or "")
+                         for s in (qu.get("sub_queries") or []) if isinstance(s, dict)]
+                roles = [r for r in roles if r]
+                if roles:
+                    parts.append("子目标：" + "/".join(roles) + "（分别检索后逐组说明）")
+                first_user = "[意图理解] " + "；".join(parts) + "\n" + first_user
+        except Exception:  # noqa: BLE001
+            logger.debug("QU injection skipped", exc_info=True)
 
     runtime_context = runtime_context_summary(state)
     if runtime_context:

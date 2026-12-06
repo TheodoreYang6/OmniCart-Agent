@@ -41,6 +41,12 @@ class ToolContext:
     state: object | None = None  # WorkflowState | None（存在则镜像 trace）
     blackboard: object | None = None  # 未来接入，本阶段为 None
     tool_trace: list = field(default_factory=list)
+    turn_id: str = ""
+    execution_id: str = ""
+    action_step: str = ""
+    request_fingerprint: str = ""
+    cart_session: object | None = None
+    action_terminal: bool = False
 
 
 class ToolResult(BaseModel):

@@ -49,9 +49,13 @@ class MockModelProvider:
                     {"id": f"mock_call_{i}", "name": "shopping.search",
                      "args": {"query": r, "top_k": 4}}
                     for i, r in enumerate(roles[:5], 1)]}
-        product_words = ("耳机", "手机", "推荐", "商品", "精华", "面霜", "跑鞋", "零食")
+        product_words = ("耳机", "手机", "推荐", "商品", "精华", "面霜", "跑鞋", "零食", "好饿", "饿了", "喝的", "饮料", "速食")
         if "shopping.search" in tool_names and any(w in last_user for w in product_words):
             query = last_user.split("[用户消息]")[-1].strip().splitlines()[-1][:30]
+            if any(w in query for w in ("好饿", "饿了")):
+                query = "方便速食 零食"
+            elif any(w in query for w in ("喝的", "口渴", "想喝")):
+                query = "饮料 果汁 矿泉水"
             # 模拟真实 LLM 提炼检索词：剥口语前缀，只留商品词干
             for noise in ("推荐一款", "推荐一个", "推荐", "帮我找", "我想买", "来一款", "来个"):
                 query = query.replace(noise, "")
@@ -60,6 +64,19 @@ class MockModelProvider:
                 "id": "mock_call_1", "name": "shopping.search",
                 "args": {"query": query or "商品", "top_k": 5},
             }]}
+        # MOCK 多轮承接：用户回复「要/好/行/看看」且上一轮助手发过引导问句 → 抽取检索词调 search
+        if "shopping.search" in tool_names and last_user.strip().splitlines()[-1].strip("！!。.~～") in {"要", "好", "行", "可以", "看看", "好的"}:
+            last_assistant = next((m.get("content", "") for m in reversed(messages) if m.get("role") == "assistant"), "")
+            if last_assistant and ("？" in last_assistant or "?" in last_assistant):
+                from app.agents.router_agent import _extract_search_phrase_from_question
+                from app.services.session_turn_buffer import extract_pending_question
+
+                phrase = _extract_search_phrase_from_question(extract_pending_question(last_assistant) or "")
+                if phrase:
+                    return {"content": "", "tool_calls": [{
+                        "id": "mock_call_followup", "name": "shopping.search",
+                        "args": {"query": phrase, "top_k": 5},
+                    }]}
         return {"content": "", "tool_calls": []}
 
     async def embed(self, *, texts: list[str], model: str, dimensions: int,

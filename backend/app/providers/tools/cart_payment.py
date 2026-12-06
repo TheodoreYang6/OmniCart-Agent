@@ -1,15 +1,17 @@
 """Cart payment tools reserved for explicit requests in the chat transport."""
 
 from functools import lru_cache
-import re
 
 from fastapi import HTTPException
 
+from app.context.conversation_assembler import _display_product_name
 from app.core.database import get_session_sync
 from app.framework.tools import Tool, ToolContext, ToolRegistry, ToolResult, ToolSpec
-from app.services.checkout_payment import chat_cart_payment, confirm_cart, quote_cart
+from app.models.product import ProductModel
+from app.services.cart_payment import DirectPurchase, purchase_unit_price, sku_label
+from app.services.checkout_payment import chat_cart_payment, chat_payment_candidates, confirm_cart, quote_cart
 from app.services.checkout_service import order_preview_card
-from app.services.payment_settlement import _expired, _refresh, fulfillment_status
+from app.services.payment_settlement import _expired, _order, _refresh, fulfillment_status
 
 QUOTE = "order.cart_payment_quote"
 CONFIRM = "order.cart_payment_confirm"
@@ -21,20 +23,6 @@ _SETTLED_MESSAGES = {
     "partially_refunded": "支付宝已确认这笔订单部分退款。",
     "refunded": "支付宝已确认这笔订单全额退款。",
 }
-
-
-def payment_intent(message: str) -> str | None:
-    text = re.sub(r"[\s，,。！!]+", "", message)
-    if re.fullmatch(r"(?:好[的呀]?|是的)?(?:我)?确认(?:使用|用)?(?:支付宝)?(?:支付|付款)(?:(?:这笔)?(?:购物车)?(?:订单)?)?(?:吧)?", text):
-        return CONFIRM
-    if re.fullmatch(r"(?:帮我)?(?:查(?:询|看)?(?:一下)?(?:支付|付款)(?:结果|状态)|我(?:已经)?(?:付完了|付款了|支付了)|支付成功了吗)[？?]?", text):
-        return STATUS
-    # CONFIRM 已在上面精确匹配；此处只需检测报价意图。
-    # 排除"确认"前缀避免把"确认支付购物车"这类已确认语句降级为报价。
-    if ("购物车" in text and re.search(r"结算|支付|付款|买单", text)
-            and not re.search(r"不要|别|取消|先不|不想|还不|怎么|如何|能否|能不能|失败|确认", text)):
-        return QUOTE
-    return None
 
 
 def _factory(ctx: ToolContext):
@@ -58,29 +46,69 @@ class CartPaymentQuote(Tool):
     spec = ToolSpec(name=QUOTE, category="order", permission="write", llm_exposed=False,
                     description="为当前购物车选中商品生成支付报价")
 
-    async def run(self, ctx: ToolContext) -> ToolResult:
+    async def run(self, ctx: ToolContext, cart_item_id: str = "", purchase: dict | None = None,
+                  selection_id: str = "") -> ToolResult:
         try:
             async with _factory(ctx)() as session:
-                order = await quote_cart(session, ctx.user_id, [], ctx.session_id)
+                direct = DirectPurchase.model_validate(purchase) if purchase else None
+                if direct and not direct.sku_id:
+                    product = await session.get(ProductModel, direct.product_id)
+                    skus = [sku for sku in ((product.skus or []) if product else []) if sku.get("sku_id")]
+                    if len(skus) > 1:
+                        choices = [
+                            {"sku_id": sku["sku_id"], "label": sku_label(sku),
+                             "price": float(purchase_unit_price(product, sku))}
+                            for sku in skus
+                        ]
+                        name = _display_product_name({"title": product.title, "brand": product.brand})
+                        return ToolResult(
+                            message="选好规格后，我帮你核对这件商品的订单。",
+                            data={
+                                "pending_purchase": {**direct.model_dump(), "title": name, "options": [
+                                    {"id": choice["sku_id"], "label": choice["label"]} for choice in choices
+                                ]},
+                                "shop_card": {"kind": "sku_picker", "payload": {
+                                    "product_id": direct.product_id, "title": name,
+                                    "brand": product.brand, "quantity": direct.quantity,
+                                    "image_url": f"/api/products/{direct.product_id}/image" if product.image_path else "",
+                                    "skus": choices,
+                                }},
+                            },
+                            actions=[{"type": "quick_reply", "sku_id": choice["sku_id"],
+                                      "label": f"选购规格：{choice['label']}"} for choice in choices],
+                        )
+                order = await quote_cart(
+                    session, ctx.user_id, [cart_item_id] if cart_item_id else [], ctx.session_id,
+                    conversation_id=ctx.conversation_id or None, purchase=direct, targeted=bool(cart_item_id),
+                    selection_id=selection_id,
+                )
         except HTTPException as exc:
-            actions = [{"type": "address_form", "label": "填写收货地址"}] if exc.status_code == 422 else []
+            actions = [{"type": "address_form", "label": "填写收货地址"}] if exc.detail == "请先填写收货地址" else []
             return ToolResult(ok=False, message=str(exc.detail), actions=actions)
         status = fulfillment_status(order)
         if status in _SETTLED_MESSAGES:
             return ToolResult(message=_SETTLED_MESSAGES[status], actions=[_view_action(order, "查看付款结果")])
+
+        if "purchase" in order.report:
+            return ToolResult(
+                message="请核对这件商品，确认后前往支付宝。",
+                data={"shop_card": {"kind": "product_payment", "payload": {
+                    "order_id": order.order_id, "item": order.report["items"][0],
+                    "amount_fen": order.amount_fen, "mode": order.environment,
+                }}},
+            )
 
         address = {**order.report["address"]}
         if address.get("phone"):
             address["phone"] = "****" + address["phone"][-4:]
         card, _, _, _ = order_preview_card(order.report["items"], address)
         total = f"{order.amount_fen / 100:.2f}"
-        if order.chat_session_id != ctx.session_id:
-            message = f"你已有一笔待支付的购物车订单，应付 ¥{total}。请先打开这笔订单查看。"
-        elif order.status == "pending":
-            message = f"这笔 ¥{total} 的订单已确认。你可以打开购物车查看支付状态。"
-        else:
-            message = f"购物车选中商品应付 ¥{total}。请打开支付预览核对商品和地址，再确认。"
-        return ToolResult(message=message, data={"shop_card": card}, actions=[_view_action(order, "支付宝支付")])
+        message = f"这笔订单应付 ¥{total}。请核对商品和收货地址，再前往支付宝付款。"
+        if order.status == "pending" and order.conversation_id != ctx.conversation_id:
+            message = f"你已有一笔待付款订单，应付 ¥{total}。请先查看这笔订单。"
+        return ToolResult(message=message, data={"shop_card": card}, actions=[{
+            "type": "cart_payment_review", "label": "核对并支付", "order_id": order.order_id,
+        }])
 
 
 class CartPaymentConfirm(Tool):
@@ -90,7 +118,7 @@ class CartPaymentConfirm(Tool):
     async def run(self, ctx: ToolContext) -> ToolResult:
         try:
             async with _factory(ctx)() as session:
-                order = await chat_cart_payment(session, ctx.user_id, ctx.session_id)
+                order = await chat_cart_payment(session, ctx.user_id, ctx.session_id, ctx.conversation_id)
                 order, url = await confirm_cart(session, ctx.user_id, order.order_id)
         except HTTPException as exc:
             return ToolResult(ok=False, message=str(exc.detail))
@@ -109,10 +137,11 @@ class CartPaymentOpen(Tool):
     spec = ToolSpec(name=OPEN, category="order", llm_exposed=False,
                     description="打开当前对话的购物车支付确认页")
 
-    async def run(self, ctx: ToolContext) -> ToolResult:
+    async def run(self, ctx: ToolContext, order_id: str = "") -> ToolResult:
         try:
             async with _factory(ctx)() as session:
-                order = await chat_cart_payment(session, ctx.user_id, ctx.session_id)
+                order = (await _order(session, order_id, ctx.user_id, kind="cart") if order_id else
+                         await chat_cart_payment(session, ctx.user_id, ctx.session_id, ctx.conversation_id))
         except HTTPException as exc:
             return ToolResult(ok=False, message=str(exc.detail))
         return ToolResult(message="请在支付弹窗核对商品、地址和金额后确认。",
@@ -123,10 +152,22 @@ class CartPaymentStatus(Tool):
     spec = ToolSpec(name=STATUS, category="order", llm_exposed=False, timeout_ms=12000,
                     description="读取并核验当前对话中的购物车付款结果")
 
-    async def run(self, ctx: ToolContext) -> ToolResult:
+    async def run(self, ctx: ToolContext, order_id: str = "") -> ToolResult:
         try:
             async with _factory(ctx)() as session:
-                order = await chat_cart_payment(session, ctx.user_id, ctx.session_id)
+                if order_id:
+                    order = await _order(session, order_id, ctx.user_id, kind="cart")
+                else:
+                    candidates = await chat_payment_candidates(session, ctx.user_id, ctx.session_id, ctx.conversation_id)
+                    if not candidates:
+                        return ToolResult(ok=False, message="没有找到可核验的支付订单。")
+                    if len(candidates) > 1:
+                        return ToolResult(message="你想查询哪一笔支付？", data={"needs_selection": True}, actions=[
+                            {"type": "payment_status_option", "order_id": item.order_id,
+                             "label": f'{item.report["items"][0]["title"][:32]} · ¥{item.amount_fen / 100:.2f} · 尾号 {item.order_id[-6:]}'}
+                            for item in candidates
+                        ])
+                    order = candidates[0]
                 order = await _refresh(session, order.order_id, ctx.user_id, "cart")
         except HTTPException as exc:
             return ToolResult(ok=False, message=str(exc.detail))

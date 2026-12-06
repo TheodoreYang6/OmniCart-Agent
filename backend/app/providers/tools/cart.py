@@ -112,7 +112,8 @@ class RemoveFromCartTool(Tool):
                     return ToolResult(ok=False, message=f"购物车只有{len(cart.items)}件商品哦～")
                 item = cart.items[ordinal - 1]
             title = (item.brand + " " + item.title)[:60] if item.title else "商品"
-            removed = await repo.aremove_item(item.cart_item_id, ctx.user_id)
+            transaction = {"transaction": ctx.cart_session} if ctx.cart_session is not None else {}
+            removed = await repo.aremove_item(item.cart_item_id, ctx.user_id, **transaction)
             if cart_item_id and not removed:
                 return ToolResult(ok=False, message="购物车已变化，请重新核对。")
             return ToolResult(message=f"🗑 已删除「{title}」", data={"removed": item.cart_item_id})
@@ -162,7 +163,10 @@ class UpdateCartQtyTool(Tool):
             else:
                 item = cart.items[0]
             title = (item.brand + " " + item.title)[:60] if item.title else "商品"
-            updated = await repo.aupdate_item(item.cart_item_id, CartItemUpdate(quantity=quantity), ctx.user_id)
+            transaction = {"transaction": ctx.cart_session} if ctx.cart_session is not None else {}
+            updated = await repo.aupdate_item(
+                item.cart_item_id, CartItemUpdate(quantity=quantity), ctx.user_id, **transaction,
+            )
             if cart_item_id and not updated:
                 return ToolResult(ok=False, message="购物车已变化，请重新核对。")
             return ToolResult(message=f"🔢 「{title}」数量已改为 {quantity}")
@@ -184,7 +188,8 @@ class ClearCartTool(Tool):
         try:
             from app.repositories.pg_cart_repo import get_cart_repo
 
-            await get_cart_repo().aclear_cart(ctx.user_id)
+            transaction = {"transaction": ctx.cart_session} if ctx.cart_session is not None else {}
+            await get_cart_repo().aclear_cart(ctx.user_id, **transaction)
             return ToolResult(message="✅ 购物车已清空～")
         except Exception:  # noqa: BLE001
             return ToolResult(ok=False, message="清空失败，请去购物车页面手动操作～")
@@ -308,6 +313,7 @@ class AddToCartTool(Tool):
                 {"pending_sku": (ctx.conversation_id, pending_selection_id)}
                 if pending_selection_id is not None else {}
             )
+            transaction = {"transaction": ctx.cart_session} if ctx.cart_session is not None else {}
             added = await get_cart_repo().aadd_item(
                 CartItemCreate(product_id=product_id, sku_id=(sel.sku_id if sel else None), quantity=quantity),
                 ctx.user_id,
@@ -317,22 +323,26 @@ class AddToCartTool(Tool):
                 image_url=prod_repo.resolve_image_url(product_id),
                 sku_label=sku_label,
                 **selection,
+                **transaction,
             )
             if added is None:
                 message = ("这张规格卡已处理或已更新，请重新发起加购。"
                            if selection else "加购失败，请稍后重试。")
                 return ToolResult(ok=False, message=message)
+            selection_result = ({"selection_update": {"selection_id": pending_selection_id, "sku_id": sku_id or ""}}
+                                if pending_selection_id else {})
             t = (disp_brand + " " + disp_title)[:60]
             try:
-                cart = await get_cart_repo().aget_cart(ctx.user_id)
+                cart = await get_cart_repo().aget_cart(ctx.user_id, **transaction)
             except Exception:
-                return ToolResult(message=f"已把「{t}」放进购物车～", data={"cart_changed": True})
+                return ToolResult(message=f"已把「{t}」放进购物车～", data={**selection_result, "cart_changed": True})
             cart_total = float(cart.total_price)
             cart_count = cart.total_count
             shop_card = _cart_summary_card(cart)
             return ToolResult(
                 message=cart_added(t, sku_label, cart_count, cart_total),
                 data={
+                    **selection_result,
                     "shop_card": shop_card,
                     "cart_count": cart_count,
                     "cart_total": cart_total,

@@ -61,6 +61,10 @@ class MockChat:
     def generate(self, prompt: str, system: str = "") -> str:
         """根据 prompt 内容智能返回 Mock 结果。"""
 
+        # 购物对话动作结构化决策（shopping_action capability）
+        if "你负责理解用户的购物对话" in system:
+            return self._generate_shopping_action_json(prompt)
+
         # 检测是否为 Router JSON 请求
         if '当前支持的品类' in prompt or '"intent"' in prompt or 'intent_understanding' in system:
             return self._generate_intent_json(prompt)
@@ -75,6 +79,30 @@ class MockChat:
 
         # 闲聊生成
         return self._generate_chitchat(prompt)
+
+    @staticmethod
+    def _generate_shopping_action_json(prompt: str) -> str:
+        """确定性购物动作决策 JSON（保障 MOCK 模式下对话加购/登录拦截等集成链路可用）。"""
+        payload = {}
+        try:
+            payload = json.loads(prompt)
+            msg = str(payload.get("message") or "")
+        except (TypeError, ValueError):
+            msg = prompt or ""
+        if any(k in msg for k in ("加入购物车", "加购", "加到购物车")):
+            if payload.get("can_write") is False:
+                return json.dumps({"action": "auth.require"})
+            products = payload.get("products") or {}
+            if "focus" in products or len(products) == 1:
+                return json.dumps({"action": "cart.add", "product": ["focus" if "focus" in products else next(iter(products))]})
+            return json.dumps({"action": "clarify", "question": "你想加哪一款？"}, ensure_ascii=False)
+        if any(k in msg for k in ("看看购物车", "购物车有什么", "看购物车")):
+            return json.dumps({"action": "cart.view"}, ensure_ascii=False)
+        if any(k in msg for k in ("清空购物车",)):
+            return json.dumps({"action": "cart.clear"}, ensure_ascii=False)
+        if any(k in msg for k in ("我的订单", "查看订单", "订单列表")):
+            return json.dumps({"action": "order.list"}, ensure_ascii=False)
+        return json.dumps({"action": "workflow"}, ensure_ascii=False)
 
     @staticmethod
     def _generate_plan_json(prompt: str) -> str:

@@ -65,6 +65,13 @@ class ToolPolicy:
 
     @staticmethod
     def budget_for(state: WorkflowState) -> dict[str, int]:
+        if state.tool_runtime_mode == "adaptive":
+            sub_count = len(state.retrieval_plan.sub_queries or [])
+            return {
+                "llm_turns": 2,
+                "shopping.search": max(3, sub_count + 2),
+                "shopping.compare": 1,
+            }
         if state.mode == "max" or state.tool_runtime_mode == "deep":
             return {"llm_turns": 4, "shopping.search": 3, "shopping.compare": 1}
         return {"llm_turns": 0, "shopping.search": 1, "shopping.compare": 1}
@@ -79,6 +86,18 @@ class ToolPolicy:
             if mode == "normal" and len(state.retrieval_plan.sub_queries or []) > 1:
                 limits["shopping.search"] = len(state.retrieval_plan.sub_queries)
             state.tool_budget = {"limits": limits, "used": {}}
+
+    @classmethod
+    def enter_adaptive_refine(cls, state: WorkflowState) -> None:
+        """从确定性首步平滑切换到自适应补充循环：保留已用账本，开放受控补查额度。"""
+        state.tool_runtime_mode = "adaptive"
+        used_search = cls._used(state, "shopping.search")
+        limits = cls.budget_for(state)
+        limits["shopping.search"] = max(limits["shopping.search"], used_search + 2)
+        used = dict((state.tool_budget or {}).get("used") or {})
+        state.tool_budget = {"limits": limits, "used": used}
+        state.transition = ""
+        state.tool_runtime_stop_reason = ""
 
     @staticmethod
     def _group_id(state: WorkflowState, call: dict[str, Any]) -> str:
@@ -218,7 +237,12 @@ class ToolPolicy:
             if cls._seen_search(state, str(args.get("query") or ""), group_id):
                 return _PreparedCall(call, tool, signature, group_id, "该检索目标已经完成，无需重复搜索")
             if state.retrieval_plan.sub_queries and group_id == "main" and cls._next_uncovered_group(state) is None:
-                return _PreparedCall(call, tool, signature, group_id, "Router 已覆盖全部独立检索目标，无需追加泛搜索")
+                has_missing_group = any(
+                    not (g.get("product_ids") if isinstance(g, dict) else getattr(g, "product_ids", []))
+                    for g in (state.retrieval_groups or [])
+                )
+                if not (state.tool_runtime_mode == "adaptive" and has_missing_group):
+                    return _PreparedCall(call, tool, signature, group_id, "Router 已覆盖全部独立检索目标，无需追加泛搜索")
 
         if name == "shopping.product_dossier":
             product_id = str(args.get("product_id") or "")
@@ -227,7 +251,11 @@ class ToolPolicy:
                 return _PreparedCall(call, tool, signature, group_id, "这件商品的完整档案已经建立，无需重复核对")
             if state.focus_product_id and product_id != state.focus_product_id:
                 return _PreparedCall(call, tool, signature, group_id, "商品不在当前已锁定范围内")
-            if not state.focus_product_id and not (state.retrieval_scope == "exact_product" and len(state.resolved_product_ids) == 1):
+            allowed = _allowed_ids(state)
+            if not state.focus_product_id and not (
+                (state.retrieval_scope == "exact_product" and len(state.resolved_product_ids) == 1)
+                or (state.tool_runtime_mode == "omi_react" and product_id in allowed)
+            ):
                 return _PreparedCall(call, tool, signature, group_id, "只有唯一锁定的单品才能建立档案")
 
         if name == "shopping.compare":
@@ -251,7 +279,10 @@ class ToolRuntime:
     async def execute_batch(cls, state: WorkflowState, calls: list[dict[str, Any]]) -> WorkflowState:
         from app.providers.tools import get_tool_registry
 
-        ToolPolicy.initialise(state, mode="deep" if state.mode == "max" else "normal")
+        ToolPolicy.initialise(
+            state,
+            mode=state.tool_runtime_mode or ("deep" if state.mode == "max" else "normal"),
+        )
         registry = get_tool_registry()
         # 以“预占”而不是仅看已落账本的次数执行校验。否则同一个模型回复内的
         # 两个 compare / 同一 dossier 会同时越过上限，破坏工具级预算契约。
@@ -421,7 +452,13 @@ class ToolRuntime:
         sub_queries = state.retrieval_plan.sub_queries or []
         if used_search and not sub_queries and state.retrieved_products:
             state.tool_runtime_stop_reason = "已获得足够的候选商品"
-        if sub_queries and len({item.get("query") for item in state.tool_ledger if item.get("name") == "shopping.search" and item.get("status") == "success"}) >= len(sub_queries):
+        has_missing_group = any(
+            not (g.get("product_ids") if isinstance(g, dict) else getattr(g, "product_ids", []))
+            for g in (state.retrieval_groups or [])
+        )
+        if sub_queries and not (state.tool_runtime_mode == "adaptive" and has_missing_group) and len(
+            {item.get("query") for item in state.tool_ledger if item.get("name") == "shopping.search" and item.get("status") == "success"}
+        ) >= len(sub_queries):
             state.tool_runtime_stop_reason = "已覆盖全部检索分组"
         if state.tool_runtime_stop_reason:
             state.transition = "finalize"
@@ -451,8 +488,9 @@ class ToolRuntime:
                     args["budget_max"] = state.constraints.budget_max
                 calls.append({"id": f"normal_search_{index}", "name": "shopping.search", "args": args})
         else:
+            effective_query = (state.retrieval_plan.rewritten_query or "").strip() or state.user_query
             args = {
-                "query": state.user_query,
+                "query": effective_query,
                 "top_k": max(3, min(9, state.retrieval_plan.top_k or 5)),
                 "intent_hint": intent,
             }

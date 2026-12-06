@@ -1,18 +1,19 @@
-import { useMemo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Volume2, ScanSearch, MapPin, CornerDownRight, Star, Check, AlertTriangle } from 'lucide-react'
 import type { ChatMessage } from '@/store/chatStore'
-import { ProductCard } from '@/components/product/ProductCard'
 import { ProductImage } from '@/components/ui/ProductImage'
 import { OmiAppIcon } from '@/components/brand/OmiAppIcon'
 import { cn, formatPrice } from '@/lib/utils'
 import { ProductComparison } from './ProductComparison'
 import { ShopActionCard } from './ShopActionCard'
-import type { ChatAction } from '@/api/types'
+import { ChatProductResults } from './ChatProductResults'
+import type { ChatAction, SkuSelectionUpdate } from '@/api/types'
 
 interface MessageBubbleProps {
   message: ChatMessage
+  selection?: SkuSelectionUpdate
+  busy?: boolean
   onProductClick?: (productId: string) => void
   onAddToCart?: (product: { product_id: string }) => void
   onAskAgent?: (productId: string, title: string) => void
@@ -26,6 +27,8 @@ const AgentAvatar = () => <OmiAppIcon size={38} shape="circle" />
 
 export function MessageBubble({
   message,
+  selection,
+  busy,
   onProductClick,
   onAddToCart,
   onAskAgent,
@@ -40,16 +43,10 @@ export function MessageBubble({
   // 两张几乎相同的卡片。商品数据仍保留在 message.products 中，供点击展开
   // Spotlight、评分与加购使用，只是不重复展示。
   const showFocusCard = Boolean(message.focusAnalysis && !message.comparison)
-  const showProductGrid = hasProducts && !showFocusCard && !message.comparison
-
-  const decisionMap = useMemo(() => {
-    const m = new Map<string, (typeof message.decisionResults)[number]>()
-    message.decisionResults.forEach((d) => m.set(d.product_id, d))
-    return m
-  }, [message])
-
-  // Preserve every ranked result; layout must adapt instead of discarding relevant products.
-  const displayProducts = message.products
+  const showProducts = hasProducts && !showFocusCard && !message.comparison
+  const actions = message.shopCard?.kind === 'sku_picker'
+    ? message.actions?.filter((action) => action.type !== 'sku_selection' && action.type !== 'sku_option')
+    : message.actions
 
   if (isUser) {
     return (
@@ -112,7 +109,7 @@ export function MessageBubble({
         )}
 
         {/* 购物动作结构化卡片（加购 / 规格 / 下单预览 / 下单成功） */}
-        {message.shopCard && <ShopActionCard card={message.shopCard} onActionClick={onActionClick} />}
+        {message.shopCard && <ShopActionCard card={message.shopCard} selection={selection} busy={busy} onActionClick={onActionClick} />}
 
         {/* 横向对比：分栏卡片 + 结论横幅 */}
         {message.comparison && (
@@ -208,9 +205,9 @@ export function MessageBubble({
         )}
 
         {/* 购物操作按钮 (下单确认 / 地址表单 / SKU 选择) */}
-        {message.actions && message.actions.length > 0 && (
+        {actions && actions.length > 0 && (
           <div className="flex flex-wrap gap-2">
-            {message.actions.map((act, i) => {
+            {actions.map((act, i) => {
               const type = String(act.type ?? '')
               const label = String(act.label ?? '')
               if (!label) return null
@@ -235,20 +232,9 @@ export function MessageBubble({
         )}
 
         {/* 商品结果 */}
-        {showProductGrid && (
-          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
-            {displayProducts.map((p) => (
-              <ProductCard
-                key={p.product_id}
-                product={p}
-                decision={decisionMap.get(p.product_id)}
-                variant="chat"
-                onClick={() => onProductClick?.(p.product_id)}
-                onAddToCart={onAddToCart ? () => onAddToCart({ product_id: p.product_id }) : undefined}
-                onAskAgent={onAskAgent ? () => onAskAgent(p.product_id, p.title) : undefined}
-              />
-            ))}
-          </div>
+        {showProducts && (
+          <ChatProductResults products={message.products} decisions={message.decisionResults}
+            onProductClick={onProductClick} onAddToCart={onAddToCart} onAskAgent={onAskAgent} />
         )}
 
       </div>

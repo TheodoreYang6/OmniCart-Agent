@@ -15,7 +15,7 @@ const EXPRESSIONS: { key: OmiExpression; label: string; scene: string }[] = [
   { key: 'thinking', label: '思考中', scene: '检索 / 推理阶段' },
   { key: 'wink', label: '眨眼', scene: '加购 / 下单成功' },
   { key: 'sleepy', label: '打瞌睡', scene: '空闲态' },
-  { key: 'search', label: '搜索中', scene: '深度思考多轮检索' },
+  { key: 'search', label: '搜索中', scene: '自适应多轮检索' },
   { key: 'surprised', label: '惊讶', scene: '零结果 / 无匹配' },
   { key: 'pleading', label: '撒娇', scene: '引导登录 / 补充需求' },
   { key: 'smug', label: '得意', scene: '订单完成' },

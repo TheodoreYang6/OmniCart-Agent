@@ -136,6 +136,7 @@ class Settings(BaseSettings):
     alipay_public_key_path: Path | None = Field(None, validation_alias="ALIPAY_PUBLIC_KEY_PATH")
     alipay_notify_url: str = Field("", validation_alias="ALIPAY_NOTIFY_URL")
     alipay_web_origin: str = Field("", validation_alias="ALIPAY_WEB_ORIGIN")
+    alipay_local_query_only: bool = Field(False, validation_alias="ALIPAY_LOCAL_QUERY_ONLY")
 
     # ---- Qdrant ----
     qdrant_url: str = Field("", validation_alias="QDRANT_URL")

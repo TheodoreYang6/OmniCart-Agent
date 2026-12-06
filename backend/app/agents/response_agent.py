@@ -36,8 +36,10 @@ class ResponseAgent(BaseAgent):
             # 有图片或有检索结果时，即使Router判为chitchat也走推荐流程
             has_products = bool(state.retrieved_products or state.decision_results)
             has_image = bool(state.image_url)
-            if state.intent == "chitchat" and not has_products and not has_image:
-                state.answer = await self._handle_chitchat(state.user_query)
+            if state.needs_clarification and state.clarification_question:
+                state.answer = state.clarification_question
+            elif state.intent == "chitchat" and not has_products and not has_image:
+                state.answer = await self._handle_chitchat(state.user_query, state.recent_turns)
             elif fast_mode:
                 state.answer = self._generate_template(state)
             elif not state.retrieved_products:
@@ -98,11 +100,14 @@ class ResponseAgent(BaseAgent):
     
         has_products = bool(state.retrieved_products or state.decision_results)
         has_image = bool(state.image_url)
+        if state.needs_clarification and state.clarification_question:
+            yield state.clarification_question
+            return
         if state.intent == "chitchat" and not has_products and not has_image:
-            # 闲聊也用流式
+            # 闲聊也用流式（带近期对话记忆，避免重复自我介绍）
             try:
                 gateway = get_model_gateway()
-                prompt = build_chitchat_prompt(state.user_query)
+                prompt = build_chitchat_prompt(state.user_query, state.recent_turns)
                 got = False
                 async for token in gateway.chat_stream("chat_generation", prompt):
                     got = True
@@ -154,11 +159,11 @@ class ResponseAgent(BaseAgent):
         """FAST_MODE: 纯模板回答，不调 LLM。"""
         return self._generate_template(state)
 
-    async def _handle_chitchat(self, query: str) -> str:
-        """闲聊回复 — 用 LLM 生成友好介绍，失败时用模板兜底"""
+    async def _handle_chitchat(self, query: str, recent_turns: list[dict] | None = None) -> str:
+        """闲聊回复 — 用 LLM 生成有记忆的自然回复，失败时用模板兜底"""
         try:
             gateway = get_model_gateway()
-            prompt = build_chitchat_prompt(query)
+            prompt = build_chitchat_prompt(query, recent_turns)
             answer = await gateway.chat("chat_generation", prompt)
             if answer and len(answer.strip()) >= 5:
                 return answer

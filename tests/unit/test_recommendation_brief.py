@@ -2,6 +2,25 @@ from app.schemas.workflow import WorkflowState
 from app.services.recommendation_brief import build_recommendation_brief
 
 
+def test_winter_hiking_keeps_spring_outer_layer_out_of_primary_and_explains_fallback():
+    from app.verification.response_delivery import finalize_response
+    from app.verification.response_guard import ResponseGuard
+
+    light = {"product_id": "light", "title": "春秋轻量冲锋衣", "brand": "太平鸟", "price": 399,
+             "filter_bucket": "primary"}
+    shell = {"product_id": "shell", "title": "三合一可拆卸内胆冲锋衣", "brand": "探路者", "price": 499,
+             "filter_bucket": "primary"}
+    state = WorkflowState(
+        user_query="想买点冬天穿的，顺便爬山啥的", retrieved_products=[light, shell],
+        structured_retrieval_report={"version": "v9"},
+    )
+    primary, alternatives = build_recommendation_brief(state)
+    assert primary == [shell] and alternatives == [light]
+    answer = finalize_response(state, "探路者三合一 ¥899，第二款也适合冬天穿", ResponseGuard(), cards=primary)
+    assert "可拆卸内胆" in answer and "备选" in answer and "保暖能力需要另行确认" in answer
+    assert "¥899" not in answer
+
+
 def _product(index: int) -> dict:
     return {"product_id": f"p{index}", "title": f"商品{index}", "brand": "欧米", "price": 100 + index}
 

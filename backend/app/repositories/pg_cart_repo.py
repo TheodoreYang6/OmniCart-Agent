@@ -7,6 +7,7 @@
 
 import uuid
 import logging
+from contextlib import asynccontextmanager
 from typing import Optional
 
 from sqlalchemy import select, update, delete
@@ -16,8 +17,18 @@ from app.core.database import get_session_sync, run_async
 from app.models.cart_item import CartItemModel
 from app.models.conversation import ConversationModel
 from app.schemas.cart import Cart, CartItem, CartItemCreate, CartItemUpdate, DEMO_USER_ID
+from app.services.chat_pending import CLEAR_PENDING_SELECTION, PendingSelection
 
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _cart_session(factory, transaction):
+    if transaction is not None:
+        yield transaction
+    else:
+        async with factory() as session:
+            yield session
 
 
 class PgCartRepository:
@@ -26,11 +37,11 @@ class PgCartRepository:
 
     # ---- 异步实现 ----
 
-    async def aget_cart(self, user_id: str = DEMO_USER_ID) -> Cart:
+    async def aget_cart(self, user_id: str = DEMO_USER_ID, *, transaction=None) -> Cart:
         factory = get_session_sync()
         if factory is None:
             return Cart(user_id=user_id)
-        async with factory() as session:
+        async with _cart_session(factory, transaction) as session:
             result = await session.execute(
                 select(CartItemModel).where(CartItemModel.user_id == user_id)
             )
@@ -40,12 +51,12 @@ class PgCartRepository:
     async def aadd_item(self, item_create: CartItemCreate, user_id: str = DEMO_USER_ID,
                         title: str = "", brand: str = "", price: float = 0.0,
                         image_url: str = "", sku_label: str = "", *,
-                        pending_sku: tuple[str, str] | None = None) -> Optional[CartItem]:
+                        pending_sku: tuple[str, str] | None = None, transaction=None) -> Optional[CartItem]:
         factory = get_session_sync()
         if factory is None:
             return None
         cart_item_id = (pending_sku[1] if pending_sku else "") or str(uuid.uuid4())[:8]
-        async with factory() as session:
+        async with _cart_session(factory, transaction) as session:
             if pending_sku is not None:
                 conversation_id, selection_id = pending_sku
                 conversation = await session.scalar(select(ConversationModel).where(
@@ -55,12 +66,12 @@ class PgCartRepository:
                 if conversation is None:
                     return None
                 snapshot = conversation.context_snapshot or {}
-                pending = snapshot.get("pending_sku_product") or {}
-                if (pending.get("selection_id", "") != selection_id
-                        or pending.get("product_id") != item_create.product_id
-                        or pending.get("quantity", 1) != item_create.quantity):
+                pending = PendingSelection.read(snapshot)
+                if (not pending or pending.source != "cart" or pending.selection_id != selection_id
+                        or pending.product_id != item_create.product_id or pending.quantity != item_create.quantity
+                        or (pending.options and (item_create.sku_id or "") not in {sku.id for sku in pending.options})):
                     return None
-                conversation.context_snapshot = {**snapshot, "pending_sku_product": None}
+                conversation.context_snapshot = {**snapshot, **CLEAR_PENDING_SELECTION}
             stmt = pg_insert(CartItemModel).values(
                 cart_item_id=cart_item_id,
                 user_id=user_id,
@@ -76,7 +87,8 @@ class PgCartRepository:
             if pending_sku is not None:
                 stmt = stmt.on_conflict_do_nothing(index_elements=[CartItemModel.cart_item_id])
             inserted = await session.execute(stmt)
-            await session.commit()
+            if transaction is None:
+                await session.commit()
             if inserted.rowcount != 1:
                 return None
 
@@ -95,11 +107,11 @@ class PgCartRepository:
         return item
 
     async def aupdate_item(self, cart_item_id: str, update_data: CartItemUpdate,
-                           user_id: str = DEMO_USER_ID) -> Optional[CartItem]:
+                           user_id: str = DEMO_USER_ID, *, transaction=None) -> Optional[CartItem]:
         factory = get_session_sync()
         if factory is None:
             return None
-        async with factory() as session:
+        async with _cart_session(factory, transaction) as session:
             row = await session.get(CartItemModel, cart_item_id)
             if row is None or row.user_id != user_id:
                 return None
@@ -107,21 +119,25 @@ class PgCartRepository:
                 row.quantity = max(1, update_data.quantity)
             if update_data.selected is not None:
                 row.selected = update_data.selected
-            await session.commit()
-            await session.refresh(row)
+            if transaction is None:
+                await session.commit()
+                await session.refresh(row)
+            else:
+                await session.flush()
             return self._row_to_item(row)
 
-    async def aremove_item(self, cart_item_id: str, user_id: str = DEMO_USER_ID) -> bool:
+    async def aremove_item(self, cart_item_id: str, user_id: str = DEMO_USER_ID, *, transaction=None) -> bool:
         factory = get_session_sync()
         if factory is None:
             return False
-        async with factory() as session:
+        async with _cart_session(factory, transaction) as session:
             stmt = delete(CartItemModel).where(
                 CartItemModel.cart_item_id == cart_item_id,
                 CartItemModel.user_id == user_id,
             )
             result = await session.execute(stmt)
-            await session.commit()
+            if transaction is None:
+                await session.commit()
             return result.rowcount > 0
 
     async def abatch_remove(self, cart_item_ids: list[str], user_id: str = DEMO_USER_ID) -> int:
@@ -154,14 +170,15 @@ class PgCartRepository:
             await session.commit()
         return True
 
-    async def aclear_cart(self, user_id: str = DEMO_USER_ID) -> bool:
+    async def aclear_cart(self, user_id: str = DEMO_USER_ID, *, transaction=None) -> bool:
         factory = get_session_sync()
         if factory is None:
             return False
-        async with factory() as session:
+        async with _cart_session(factory, transaction) as session:
             stmt = delete(CartItemModel).where(CartItemModel.user_id == user_id)
             await session.execute(stmt)
-            await session.commit()
+            if transaction is None:
+                await session.commit()
         return True
 
     async def amerge_cart(self, source_user_id: str, target_user_id: str) -> int:

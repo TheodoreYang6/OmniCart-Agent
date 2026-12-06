@@ -44,6 +44,8 @@ RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
 BACKEND_HOST = os.getenv("OMNICART_HOST", "0.0.0.0")
 BACKEND_PORT = os.getenv("OMNICART_PORT", "8006")
 FRONTEND_PORT = os.getenv("OMNICART_WEB_PORT", "5173")
+FRONTEND_HOST = "127.0.0.1"
+FRONTEND_URL = f"http://{FRONTEND_HOST}:{FRONTEND_PORT}"
 
 _procs: list[subprocess.Popen] = []
 
@@ -126,18 +128,30 @@ def wait_backend_health(timeout: float = 30.0) -> dict | None:
 
 
 def _port_open(host: str, port: str) -> bool:
-    """Do not let Vite silently choose 5174/5175/5177.
-
-    A fixed URL is part of the development contract: Android/Web screenshots and
-    the browser should all point to the same live source tree.  If the standard
-    port is already serving, reuse it; a second Vite process with a random port
-    is never started.
-    """
+    """Check whether a TCP listener exists."""
     try:
         with socket.create_connection((host, int(port)), timeout=0.5):
             return True
     except OSError:
         return False
+
+
+def wait_frontend_health(timeout: float, frontend: subprocess.Popen | None = None) -> bool:
+    """Wait for the Vite client on the configured loopback address."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(f"{FRONTEND_URL}/@vite/client", method="HEAD")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if frontend is not None and frontend.poll() is not None:
+            return False
+        try:
+            with opener.open(request, timeout=1) as response:
+                if response.status == 200 and "javascript" in response.headers.get_content_type():
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.25)
+    return False
 
 
 def _windows_listening_pid(port: int) -> int | None:
@@ -333,20 +347,25 @@ def main():
             cwd=BACKEND_DIR, tag="后端",
         )
 
-    # 3. 启动前端（npm run dev；node_modules 缺失时提示先安装）
+    # 3. 启动前端并固定端口，复用前先验证 Vite 能响应 HTTP。
     frontend = None
-    frontend_reused = _port_open("127.0.0.1", FRONTEND_PORT)
+    frontend_ready = False
     if (FRONTEND_DIR / "package.json").exists():
-        if frontend_reused:
-            print(f"{OK} 复用已运行前端：http://127.0.0.1:{FRONTEND_PORT}")
-        elif (FRONTEND_DIR / "node_modules").is_dir():
+        vite = FRONTEND_DIR / "node_modules" / "vite" / "bin" / "vite.js"
+        if _port_open(FRONTEND_HOST, FRONTEND_PORT):
+            frontend_ready = wait_frontend_health(timeout=2)
+            if frontend_ready:
+                print(f"{OK} 复用已运行前端：{FRONTEND_URL}")
+            else:
+                print(f"{WARN}前端端口 {FRONTEND_PORT} 已被占用，但 Vite 未响应。")
+        elif vite.is_file():
             frontend = _spawn(
-                ["npx.cmd" if os.name == "nt" else "npx",
-                 "vite", "--port", FRONTEND_PORT],
+                ["node", str(vite), "--host", FRONTEND_HOST,
+                 "--port", FRONTEND_PORT, "--strictPort"],
                 cwd=FRONTEND_DIR, tag="前端",
             )
         else:
-            print(f"{WARN}web-client/node_modules 不存在，跳过前端。"
+            print(f"{WARN}web-client 缺少 Vite，跳过前端。"
                   f"请先执行: cd web-client && npm install")
 
     # 4. 等待后端就绪并显示真实 DB 连接状态（后端视角）
@@ -354,6 +373,14 @@ def main():
     if backend is not None and backend.poll() is not None:
         print(f"\n{FAIL} 后端启动失败，请检查 {RUNTIME_DIR / 'backend.log'}")
         cleanup()
+    if frontend is not None:
+        frontend_ready = wait_frontend_health(timeout=15, frontend=frontend)
+        if not frontend_ready:
+            print(f"{FAIL} 前端未就绪，请检查 {RUNTIME_DIR / 'frontend.log'}")
+    elif frontend_ready:
+        frontend_ready = wait_frontend_health(timeout=2)
+        if not frontend_ready:
+            print(f"{FAIL} 被复用的前端已停止响应：{FRONTEND_URL}")
     host_show = "127.0.0.1" if BACKEND_HOST == "0.0.0.0" else BACKEND_HOST
 
     print("┌─ 服务就绪 ─────────────────────────────────────")
@@ -366,13 +393,13 @@ def main():
             print(f"│     {mark} {db}: {status}")
     else:
         print(f"│  {WARN}后端健康检查超时，请留意日志")
-    if (frontend and frontend.poll() is None) or frontend_reused:
-        print(f"│  {OK} 前端   http://localhost:{FRONTEND_PORT}")
+    if frontend_ready:
+        print(f"│  {OK} 前端   {FRONTEND_URL}")
     print("│")
-    print("│  按 Ctrl+C 同时停止前后端")
+    print("│  按 Ctrl+C 停止本次启动的服务")
     print("└────────────────────────────────────────────────")
 
-    # 5. 守护：任一核心进程退出则整体退出
+    # 5. 守护后端，前端退出时报告故障并保留后端进程。
     try:
         while True:
             if backend is not None and backend.poll() is not None:
@@ -381,6 +408,9 @@ def main():
             if backend is None and not wait_backend_health(timeout=1.0):
                 print(f"\n{FAIL} 被复用的后端已停止，请重新启动。")
                 break
+            if frontend_ready and not _port_open(FRONTEND_HOST, FRONTEND_PORT):
+                frontend_ready = False
+                print(f"\n{FAIL} 前端已停止监听：{FRONTEND_URL}，请检查前端进程。")
             time.sleep(1)
     except KeyboardInterrupt:
         pass

@@ -3,18 +3,21 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { ArrowUpRight, FlaskConical, MapPin } from 'lucide-react'
 import { alipayCheckoutUrl, cartPayments, type CartPayment } from '@/api/cartPayments'
+import { ApiError } from '@/api/client'
 import { Modal } from '@/components/ui/Modal'
 import { formatPrice } from '@/lib/utils'
 import { useAuthStore } from '@/store/authStore'
 import { useCartStore } from '@/store/cartStore'
+import { useChatStore } from '@/store/chatStore'
 import { toast } from '@/store/toastStore'
 
 const labels = { quoted: '待确认', pending: '待付款', paid: '支付成功', closed: '已关闭', refunded: '已退款', partially_refunded: '部分退款' }
 
-export function CartPaymentDialog({ orderId, returned, onClose }: {
+export function CartPaymentDialog({ orderId, returned, onClose, restoreConversation = false }: {
   orderId: string
   returned: boolean
   onClose: () => void
+  restoreConversation?: boolean
 }) {
   const userId = useAuthStore((state) => state.userId)
   const loadCart = useCartStore((state) => state.loadCart)
@@ -28,13 +31,24 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
     refetchInterval: (query) => query.state.data?.status === 'pending' ? 5000 : false,
   })
   const order = orderQuery.data
+  useEffect(() => {
+    const conversationId = order?.conversation_id
+    if (!returned || !restoreConversation || !conversationId) return
+    const chat = useChatStore.getState()
+    if (chat.conversationId !== conversationId) void chat.loadConversation(conversationId, { silent: true })
+  }, [order?.conversation_id, restoreConversation, returned])
   const isCancelling = order?.cancel_requested && order.status === 'pending'
   const canRefresh = Boolean(order && order.mode !== 'demo'
     && (order.status === 'pending' || order.status === 'closed'))
   const operation = useMutation({
-    mutationFn: (method: 'confirm' | 'refresh' | 'demoPay' | 'cancel') => cartPayments[method](orderId),
+    mutationFn: (method: 'confirm' | 'refresh' | 'demoPay' | 'cancel' | 'requote') => cartPayments[method](orderId),
     onSuccess: (data, method) => {
       if (useAuthStore.getState().userId !== userId) return
+      if (method === 'requote' && data.order_id !== orderId) {
+        const params = new URLSearchParams({ payment: data.order_id })
+        navigate({ pathname: restoreConversation ? '/chat' : '/cart', search: params.toString() }, { replace: true })
+        return
+      }
       queryClient.setQueryData(queryKey, data)
       if (method === 'cancel' && (data.status === 'closed' || (data.status === 'pending' && data.cancel_requested))) {
         queryClient.setQueryData<CartPayment | null>(['active-cart-payment', userId], (active) =>
@@ -65,6 +79,8 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
   const canCancel = order && !order.cancel_requested && (order.status === 'quoted' || order.status === 'pending')
   const canRequote = order?.status === 'closed'
     || (order?.expired && (order.status === 'quoted' || (order.status === 'pending' && order.mode === 'demo')))
+    || (order?.status === 'quoted' && operation.variables === 'confirm'
+      && operation.error instanceof ApiError && operation.error.status === 409)
   const address = order?.address
   const addressLines = address ? [
     [address.name, address.phone].filter(Boolean).join(' · '),
@@ -177,8 +193,9 @@ export function CartPaymentDialog({ orderId, returned, onClose }: {
               )}
               {isPaid && <button className="btn-primary focus-ring" onClick={() => navigate('/orders')}>查看购物订单</button>}
               {canRequote && (
-                <button className="btn-primary focus-ring" onClick={() => navigate('/cart', { replace: true })}>
-                  返回购物车重新结算
+                <button className="btn-primary focus-ring" disabled={operation.isPending}
+                  onClick={() => order.direct_purchase ? mutate('requote') : navigate('/cart', { replace: true })}>
+                  {order.direct_purchase ? '按原商品重新报价' : '返回购物车重新结算'}
                 </button>
               )}
               {canRefresh && (

@@ -5,18 +5,48 @@
 
 import json
 import logging
+import re
 
 from app.agents.base import BaseAgent
 from app.model_gateway.gateway import get_model_gateway
 from app.prompts.agent_prompts import build_router_prompt
 from app.schemas.a2a import AgentCard
 from app.schemas.workflow import Constraints, RetrievalPlan, SubQuery, WorkflowState
+from app.services.session_turn_buffer import extract_pending_question, get_session_turn_buffer
 from app.services.shopping_intent import is_cart_add_request
 
 logger = logging.getLogger(__name__)
 
 VALID_CATEGORIES = {"数码电子", "美妆护肤", "服饰运动", "食品饮料",
                     "家居用品", "母婴用品", "运动户外", "个护清洁"}
+
+_AFFIRMATIVE_REPLIES = frozenset({
+    "要", "好", "行", "可以", "对", "是的", "嗯", "买", "要的", "好的", "行的", "对啊",
+    "是", "要买", "想看", "想买", "想看下", "看看", "看看吧", "试试", "来一个", "整一个",
+    "搞一个", "来点", "推几个", "推荐一下", "好呀", "好啊", "可以呀", "嗯嗯",
+})
+
+
+def _extract_search_phrase_from_question(pending_q: str) -> str:
+    """从欧米上一轮引导问句中剥离口语前缀，抽出核心商品检索词。
+
+    例如：「要不要我帮你看看方便速食或者解馋小零食？」→ 「方便速食 零食」
+    """
+    text = (pending_q or "").strip()
+    if not text:
+        return ""
+    # 剥离问句尾标点与常见引导前缀
+    text = re.sub(r"[？?！!。~～]+$", "", text).strip()
+    text = re.sub(
+        r"^(?:那|那么|不过|另外)?(?:要不要|需要|想不想|想要|想看|可以|是否)?(?:我|欧米)?(?:来)?(?:帮你|给你|为你|一起)?"
+        r"(?:看看|找找|挑挑|挑点|选选|推荐点|推荐几款|推荐一下|推荐|逛逛|看点|来点|买点)?",
+        "",
+        text,
+    ).strip()
+    text = re.sub(r"(?:或者|还是|以及|和|或|、|，|,)+", " ", text)
+    text = re.sub(r"(?:呢|呀|吗|吧|哦|哟|喵)$", "", text).strip()
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:40]
 
 
 def _parse_qu_json(raw: str) -> dict:
@@ -106,29 +136,43 @@ class RouterAgent(BaseAgent):
         has_prefilled = bool(c.category and c.sub_category)
 
         # 规则解析作为可靠基础
-        rule_result = _rule_based_parse(state.user_query)
+        raw_query = (state.user_query or "").strip()
+        rule_result = _rule_based_parse(raw_query)
 
-        # 构建会话上下文（供 LLM 理解追问）
-        context = self._build_session_context(state)
+        # 异步构建会话上下文（登录用户走 PG 异步投影，游客走进程内短期 SessionTurnBuffer）
+        context, snapshot = await self._abuild_session_context(state)
+        pending_q = str(snapshot.get("pending_question") or "").strip()
+        if not pending_q and snapshot.get("last_answer"):
+            pending_q = extract_pending_question(str(snapshot.get("last_answer") or "")) or ""
 
-        # 欧米问了问题，用户回复简短肯定词 → 从 pending_question 推断搜索意图
-        _AFFIRMATIVE = {"要", "好", "行", "可以", "对", "是的", "嗯", "买", "要的", "好的", "行的", "对啊", "是", "要买", "想看", "想买", "想看下", "看看吧", "试试", "来一个", "整一个", "搞一个"}
-        if "欧米上一轮问了用户一个问题" in (context or "") and state.user_query.strip() in _AFFIRMATIVE:
-            # 从 pending_question 提取品类关键词，替换 query
-            import re
-            pq_match = re.search(r"「(.+?)」", context)
-            if pq_match:
-                pending_q = pq_match.group(1)
-                # 用 pending_question 作为实际搜索 query
-                state.user_query = pending_q
-                rule_result = _rule_based_parse(pending_q)
+        # 欧米问了问题，用户回复简短肯定词 → 从 pending_question 抽出检索短语，
+        # 不篡改 state.user_query 原话，而是写入 rewritten_query 作为精准检索词。
+        pending_phrase = ""
+        is_affirmative = raw_query.rstrip("！!。.~～呀啊吧") in _AFFIRMATIVE_REPLIES
+        if is_affirmative:
+            if pending_q:
+                pending_phrase = _extract_search_phrase_from_question(pending_q)
+                if pending_phrase:
+                    rule_result = _rule_based_parse(pending_phrase)
+                    rule_result["intent"] = "recommend"
+                    rule_result["rewritten_query"] = pending_phrase
+            elif not has_prefilled and not state.image_url and not snapshot.get("last_products") and not (snapshot.get("constraints") or {}).get("category"):
+                # 既没有上轮引导问句，也没有历史商品/品类上下文 → 孤立单字肯定词直接暖心澄清，不瞎搜报错
+                state.intent = "recommend"
+                state.needs_clarification = True
+                state.clarification_question = (
+                    "想看哪一类好物呀？零食速食、数码耳机、美妆护肤或日用家居我都能帮你挑，告诉我品类或预算就行～"
+                )
+                state.clarification_options = []
+                return self._finish_trace(state, "[clarify] standalone affirmative without context")
 
         # lite 档或预填约束：跳过 LLM，只用规则（P2-1：state.mode 替代 [FAST_MODE] 字符串）
         fast_mode = state.mode == "lite"
         llm_result = {}
         if not has_prefilled and not fast_mode:
             try:
-                llm_result = await aunderstand_query(state.user_query, context)
+                llm_query = pending_phrase if (pending_phrase and not context) else state.user_query
+                llm_result = await aunderstand_query(llm_query, context)
             except Exception as e:
                 logger.warning(f"Router LLM failed, falling back to rules: {e}")
 
@@ -151,6 +195,9 @@ class RouterAgent(BaseAgent):
         # QU V2: bundle/replenish 同为强词表（"搭一套/再来一"）；gift/knowledge 词易误判，允许 LLM 纠正
         HIGH_CONFIDENCE_INTENTS = {"chitchat", "risk_check", "shop_action", "compare",
                                    "bundle", "replenish"}
+        # 若用户在回答上一轮引导问句，不允许被误判为 chitchat
+        if pending_phrase and merged.get("intent") == "chitchat":
+            merged["intent"] = "recommend"
         # 规则强检测的意图不被 LLM 覆盖
         if rule_result.get("intent") in HIGH_CONFIDENCE_INTENTS:
             merged["intent"] = rule_result["intent"]
@@ -165,6 +212,7 @@ class RouterAgent(BaseAgent):
             rule_has_signal = bool(
                 rule_result.get("category")
                 or rule_result.get("budget_max")
+                or rule_result.get("rewritten_query")
                 or (rule_result.get("spec_keywords") and len(rule_result.get("spec_keywords", [])) >= 2)
                 or rule_result.get("must_have")
                 or state.image_url  # 有图片→用户想搜商品，不是闲聊
@@ -221,6 +269,12 @@ class RouterAgent(BaseAgent):
             if "policy" not in channels:
                 channels.append("policy")
 
+        rewritten = str(merged.get("rewritten_query") or "").strip()
+        if rewritten.lower() in ("null", "none") or rewritten.rstrip("！!。.~～") in _AFFIRMATIVE_REPLIES:
+            rewritten = ""
+        if not rewritten:
+            rewritten = pending_phrase or str(rule_result.get("rewritten_query") or "").strip()
+
         state.retrieval_plan = RetrievalPlan(
             channels=channels,
             category=merged.get("category"),
@@ -228,6 +282,7 @@ class RouterAgent(BaseAgent):
             top_k=10 if merged.get("intent") == "compare" else (8 if merged.get("avoid") else 5),
             priority="coverage" if merged.get("intent") == "compare" else "balanced",
             sub_queries=validate_sub_queries(merged.get("sub_queries")),
+            rewritten_query=rewritten[:80],
             entity_terms=[str(x)[:40] for x in (merged.get("entity_terms") or [])[:8]],
             must_constraints=[str(x)[:60] for x in (merged.get("must_constraints") or merged.get("must_have") or [])[:8]],
             soft_preferences=[str(x)[:60] for x in (merged.get("soft_preferences") or [])[:8]],
@@ -238,7 +293,11 @@ class RouterAgent(BaseAgent):
         )
 
         llm_used = "rule+llm" if llm_result else "rule_only"
-        summary = f"[{llm_used}] intent={state.intent}, cat={state.constraints.category}, budget={state.constraints.budget_max}, channels={channels}"
+        summary = (
+            f"[{llm_used}] intent={state.intent}, cat={state.constraints.category}, "
+            f"rewritten={state.retrieval_plan.rewritten_query or '-'}, "
+            f"budget={state.constraints.budget_max}, channels={channels}"
+        )
         return self._finish_trace(state, summary)
 
     def _parse_llm(self, raw: str) -> dict:
@@ -254,11 +313,8 @@ class RouterAgent(BaseAgent):
         except (json.JSONDecodeError, IndexError):
             return {}
 
-    def _build_session_context(self, state: WorkflowState) -> str:
-        """从 context_snapshot 构建上下文段落，注入 Router prompt。
-
-        包含: 约束、欧米待答问题、上一轮对话、最近3轮摘要。
-        """
+    async def _abuild_session_context(self, state: WorkflowState) -> tuple[str, dict]:
+        """异步构建 Router 会话上下文：登录用户走 PG 异步投影，游客走短期 SessionTurnBuffer。"""
         visual = state.visual_result if isinstance(state.visual_result, dict) else {}
         visual_parts: list[str] = []
         if visual and float(visual.get("confidence") or 0) >= 0.35:
@@ -270,14 +326,84 @@ class RouterAgent(BaseAgent):
             ]
             if details:
                 visual_parts.append("图片识别到的商品线索（仅作辅助，不要当作用户原话）：" + "；".join(details))
-        if not state.conversation_id:
-            return ("## 图片线索\n- " + "\n- ".join(visual_parts) + "\n") if visual_parts else ""
-        try:
-            from app.services.conversation_service import get_conversation_service
-            svc = get_conversation_service()
-            snapshot = svc.get_context_snapshot_sync(state.conversation_id, user_id=state.user_id)
+
+        if state.chat_context is not None:
+            snapshot = {**state.chat_context["snapshot"], "messages": state.chat_context["recent"]}
+            return self._format_snapshot_context(state, snapshot, visual_parts), snapshot
+        snapshot: dict = {}
+        if state.conversation_id and state.user_id:
+            try:
+                from app.services.conversation_service import get_conversation_service
+
+                svc = get_conversation_service()
+                snapshot = (await svc.aget_context_projection(state.conversation_id, user_id=state.user_id)) or {}
+            except Exception:
+                snapshot = {}
+
+        # 游客或 PG 投影尚未包含短期问答时，融合进程内短期会话缓冲（绝不落库）
+        buf_snap = get_session_turn_buffer().get_snapshot(
+            state.session_id, user_id=state.user_id, conversation_id=state.conversation_id,
+        )
+        if buf_snap:
             if not snapshot:
-                return ""
+                snapshot = buf_snap
+            else:
+                for key in ("pending_question", "last_answer", "last_query", "last_intent", "recent_turns", "messages"):
+                    if not snapshot.get(key) and buf_snap.get(key):
+                        snapshot[key] = buf_snap[key]
+
+        # 同步近期完整消息进 state.recent_turns，供下游闲聊/推荐模型共享记忆
+        if not state.recent_turns:
+            if isinstance(snapshot.get("messages"), list) and snapshot["messages"]:
+                state.recent_turns = list(snapshot["messages"])[-6:]
+            elif isinstance(snapshot.get("recent_turns"), list) and snapshot["recent_turns"]:
+                turns: list[dict] = []
+                for item in snapshot["recent_turns"][-3:]:
+                    if item.get("user_query"):
+                        turns.append({"role": "user", "content": str(item["user_query"])})
+                    if item.get("assistant_answer"):
+                        turns.append({"role": "assistant", "content": str(item["assistant_answer"])})
+                state.recent_turns = turns
+
+        if not snapshot:
+            return (("## 图片线索\n- " + "\n- ".join(visual_parts) + "\n") if visual_parts else ""), {}
+
+        return self._format_snapshot_context(state, snapshot, visual_parts), snapshot
+
+    def _build_session_context(self, state: WorkflowState) -> str:
+        """同步兼容包装（保留给旧单测直接调用）。"""
+        visual = state.visual_result if isinstance(state.visual_result, dict) else {}
+        visual_parts: list[str] = []
+        if visual and float(visual.get("confidence") or 0) >= 0.35:
+            details = [
+                f"{label}:{visual.get(key)}"
+                for key, label in (("brand", "品牌"), ("product_name", "名称"), ("model", "型号"),
+                                   ("specs", "规格"), ("category", "目录大类"), ("sub_category", "细类"))
+                if visual.get(key)
+            ]
+            if details:
+                visual_parts.append("图片识别到的商品线索（仅作辅助，不要当作用户原话）：" + "；".join(details))
+        snapshot: dict = {}
+        if state.conversation_id:
+            try:
+                from app.services.conversation_service import get_conversation_service
+
+                snapshot = get_conversation_service().get_context_snapshot_sync(
+                    state.conversation_id, user_id=state.user_id
+                ) or {}
+            except Exception:
+                snapshot = {}
+        if not snapshot and state.session_id:
+            snapshot = get_session_turn_buffer().get_snapshot(
+                state.session_id, user_id=state.user_id, conversation_id=state.conversation_id,
+            )
+        if not snapshot:
+            return ("## 图片线索\n- " + "\n- ".join(visual_parts) + "\n") if visual_parts else ""
+        return self._format_snapshot_context(state, snapshot, visual_parts)
+
+    @staticmethod
+    def _format_snapshot_context(state: WorkflowState, snapshot: dict, visual_parts: list[str]) -> str:
+        try:
             parts = []
             acc = snapshot.get("constraints", {})
             last_q = snapshot.get("last_query", "")
@@ -289,7 +415,7 @@ class RouterAgent(BaseAgent):
             # 欧米待答问题 (最高优先级 — 帮助 LLM 理解用户可能在回答什么)
             if pending_q and pending_q != last_q:
                 parts.append(f"⚠️ 欧米上一轮问了用户一个问题: 「{pending_q}」")
-                parts.append("→ 用户当前回复很可能是在回答这个问题。请从问题内容推断意图和品类，忽略下方旧话题约束。")
+                parts.append("→ 用户当前回复很可能是在回答这个问题。请从问题内容推断意图和品类，并在 rewritten_query 输出要检索的具体商品词，忽略下方旧话题约束。")
 
             if last_q and last_q != state.user_query:
                 parts.append(f"上一轮用户说了: 「{last_q}」")
@@ -324,14 +450,13 @@ class RouterAgent(BaseAgent):
 
             # 最近多轮摘要
             recent = snapshot.get("recent_turns", [])
-            if isinstance(recent, list) and len(recent) > 1:
-                prev_turns = recent[:-1]  # exclude current turn
-                if prev_turns:
-                    parts.append(f"最近{len(prev_turns)}轮对话摘要:")
-                    for i, t in enumerate(prev_turns[-2:]):
-                        uq = t.get("user_query", "")[:80]
-                        aa = t.get("assistant_answer", "")[:80]
-                        parts.append(f"  第{i+1}轮 — 用户: 「{uq}」→ 欧米: 「{aa}」")
+            if isinstance(recent, list) and recent:
+                prev_turns = recent[-2:]
+                parts.append(f"最近{len(prev_turns)}轮对话摘要:")
+                for i, t in enumerate(prev_turns):
+                    uq = t.get("user_query", "")[:80]
+                    aa = t.get("assistant_answer", "")[:80]
+                    parts.append(f"  第{i+1}轮 — 用户: 「{uq}」→ 欧米: 「{aa}」")
 
             parts.extend(visual_parts)
             if parts:
@@ -383,11 +508,10 @@ def _rule_based_parse(query: str) -> dict:
         # AI/助手相关闲聊
         "豆包", "欧米", "豆包和", "你和豆包", "豆包是谁", "claude", "gpt", "chatgpt",
         "你是哪个模型", "模型", "大模型", "基于什么",
-        # 日常情感
+        # 日常情感（注意：饥饿/口渴/想吃/想喝属于食品饮料消费信号，不再硬锁为 chitchat）
         "想你", "爱你", "喜欢你", "摸摸", "抱抱", "贴贴",
-        "好累", "好困", "好饿", "好无聊", "好烦", "好难过", "好开心",
-        "无聊", "累了", "困了", "饿了", "烦死了", "郁闷", "崩溃",
-        "吃饭", "想吃", "想喝", "喝奶茶", "喝咖啡",
+        "好累", "好困", "好无聊", "好烦", "好难过", "好开心",
+        "无聊", "累了", "困了", "烦死了", "郁闷", "崩溃",
         "天气", "心情", "开心", "难过", "烦", "郁闷",
         "聊天", "笑话", "讲笑话", "唱歌", "故事", "讲故事", "背诗",
         # 测试/开发相关
@@ -444,6 +568,15 @@ def _rule_based_parse(query: str) -> dict:
     result["sub_category"] = detect_sub_category(query, result["category"])
     result["budget_max"] = detect_budget(query)
     result["scenario"] = detect_scenario(query)
+
+    # 消费状态隐式表达（如「我好饿」「好渴」「想喝点什么」）→ 直接识别食品饮料需求与改写词
+    if not result["category"]:
+        if any(w in q for w in ("好饿", "饿了", "想吃", "嘴馋", "夜宵", "垫垫肚子")):
+            result["category"] = "食品饮料"
+            result["rewritten_query"] = "方便速食 零食"
+        elif any(w in q for w in ("好渴", "口渴", "想喝", "喝奶茶", "喝咖啡", "喝点")):
+            result["category"] = "食品饮料"
+            result["rewritten_query"] = "饮料 咖啡 茶饮"
 
     # 排除关键词: 严格匹配 "不要XX"/"不想买XX"/"排除XX"
     # 常见的非品牌噪音词 — 被正则抓到但不应作为避雷标签

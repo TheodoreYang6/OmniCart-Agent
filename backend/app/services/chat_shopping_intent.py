@@ -5,7 +5,7 @@ import json
 import logging
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from app.model_gateway.gateway import get_model_gateway
 from app.prompts.agent_prompts import SHOPPING_ACTION_SYSTEM
@@ -22,9 +22,10 @@ class ShoppingIntent(BaseModel):
         "order.cancel", "order.pay", "order.preview", "payment.quote", "payment.confirm",
         "payment.status", "report.open", "address.edit", "preference.list", "preference.save",
         "preference.delete", "conversation.history", "conversation.reset", "inventory.check",
-        "product.copy", "product.search",
+        "product.copy", "product.search", "selection.dismiss", "auth.require",
     ]
     product: list[str] = Field(default_factory=list, max_length=5)
+    purchase_scope: Literal["selected_cart", "cart_item", "product", "pending_sku"] | None = None
     cart: str = Field(default="", max_length=20)
     order: str = Field(default="", max_length=20)
     sku: str = Field(default="", max_length=20)
@@ -34,6 +35,24 @@ class ShoppingIntent(BaseModel):
     query: str = Field(default="", max_length=160)
     question: str = Field(default="", max_length=200)
     continue_after: bool = False
+
+    @model_validator(mode="after")
+    def validate_action_fields(self):
+        required = {
+            "cart.add": ("product",), "cart.select_sku": ("sku",), "cart.remove": ("cart",),
+            "cart.update_qty": ("cart", "quantity"), "inventory.check": ("product",),
+            "product.copy": ("product",), "product.search": ("query",),
+            "preference.delete": ("ordinal",),
+        }.get(self.action, ())
+        if self.action == "payment.quote":
+            required = ("purchase_scope",) + {
+                "cart_item": ("cart",), "product": ("product",), "pending_sku": ("sku",),
+            }.get(self.purchase_scope, ())
+        if any(not getattr(self, key) for key in required):
+            raise ValueError("missing parameters for action")
+        if self.action == "payment.quote" and self.purchase_scope == "product" and len(self.product) != 1:
+            raise ValueError("direct purchase requires one product")
+        return self
 
 
 def _unique_fields(pairs: list[tuple[str, object]]) -> dict:

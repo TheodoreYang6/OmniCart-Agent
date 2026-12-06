@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils'
 interface ProductCardProps {
   product: Product
   decision?: DecisionResult
-  variant?: 'grid' | 'chat' | 'feature'
+  variant?: 'grid' | 'chat' | 'chat-compact' | 'chat-list' | 'feature'
   /** 外部追加类（Bento 跨格等布局类由父层控制） */
   className?: string
   /** 聚光 hover：光斑跟随鼠标（仅 ShopPage 开启，reduced-motion 下 CSS 层自动禁用） */
@@ -70,6 +70,9 @@ export function ProductCard({
   const recommendationScore = decision?.recommendation_score
   const rating = product.avg_rating ?? 0
   const isFeature = variant === 'feature'
+  const compact = variant === 'chat-compact'
+  const list = variant === 'chat-list'
+  const showChatDetails = variant === 'chat' || list
 
   // 聚光 hover：把鼠标位置写入 CSS 变量，光斑由 .spotlight-hover::after 渲染
   const handleSpotMove = spotlightHover
@@ -83,7 +86,8 @@ export function ProductCard({
   return (
     <div
       className={cn(
-        'group card card-hover relative flex flex-col overflow-hidden',
+        'group card card-hover relative flex overflow-hidden',
+        list ? 'flex-row' : 'flex-col',
         spotlightHover && 'spotlight-hover',
         onClick && 'cursor-pointer',
         className,
@@ -94,20 +98,23 @@ export function ProductCard({
       tabIndex={onClick ? 0 : undefined}
       aria-label={onClick ? `查看商品：${product.title}` : undefined}
       onKeyDown={(event: KeyboardEvent<HTMLDivElement>) => {
-        if (onClick && event.key === 'Enter') onClick()
+        if (onClick && event.key === 'Enter' && event.currentTarget === event.target) onClick()
       }}
     >
-      <div className="relative overflow-hidden">
+      <div className={cn('relative overflow-hidden', list && 'w-24 shrink-0 bg-[var(--product-tile)] sm:w-32')}>
         <ProductImage
           src={product.image_urls?.[0]}
           productId={product.product_id}
           alt={product.title}
           rounded="rounded-none"
-          className="aspect-square w-full transition-transform duration-500 group-hover:scale-105"
+          className={cn(
+            'w-full transition-transform duration-500 group-hover:scale-105',
+            list ? 'aspect-square' : compact ? 'h-28 sm:h-32' : 'aspect-square',
+          )}
         />
         {/* 底部渐变遮罩（hover 浮现） */}
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/10 to-transparent opacity-0 transition-opacity duration-300 group-hover:opacity-100" />
-        {showDecisionMeta && recommendationScore && (
+        {showDecisionMeta && !list && recommendationScore && (
           <span
             className="absolute left-2 top-2 inline-flex items-baseline gap-1 rounded-md bg-slate-950/78 px-2 py-1 text-white shadow-card backdrop-blur"
             title={recommendationScore.explanation}
@@ -117,7 +124,7 @@ export function ProductCard({
           </span>
         )}
         {/* 指数之外仍保留清晰的匹配结论；数值不代表商品绝对质量。 */}
-        {showDecisionMeta && level && (
+        {showDecisionMeta && !list && level && (
           // 同样压在恒浅色商品图上：用恒深药丸 + 白字 + 档位色小点，
           // 而不用 levelStyle 的主题色（深色下其半透底会在白图上发淡）
           <span className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-md bg-slate-900/70 px-1.5 py-0.5 text-[10px] font-medium text-white shadow-card backdrop-blur">
@@ -127,7 +134,7 @@ export function ProductCard({
         )}
       </div>
 
-      <div className="flex flex-1 flex-col p-3">
+      <div className={cn('flex min-w-0 flex-1 flex-col p-3', compact && 'p-2.5', list && 'pl-3 sm:pl-4')}>
         <p
           className={cn(
             'line-clamp-2 font-medium leading-snug text-ink',
@@ -138,7 +145,7 @@ export function ProductCard({
         </p>
         <div className="mt-1 flex items-center gap-1.5 text-xs text-ink-muted">
           <span className="truncate">{product.brand}</span>
-          {!!product.variant_count && (
+          {!compact && !!product.variant_count && (
             <span
               className="shrink-0 rounded-full bg-[var(--surface-variant)] px-1.5 py-px text-[10px] text-ink-muted"
               title="库中还有相似款，已为你合并展示"
@@ -146,7 +153,7 @@ export function ProductCard({
               另有 {product.variant_count} 个相似款
             </span>
           )}
-          {rating > 0 && (
+          {!compact && rating > 0 && (
             <>
               <span>·</span>
               <StarRating rating={rating} />
@@ -155,13 +162,13 @@ export function ProductCard({
           )}
         </div>
 
-        {showDecisionMeta && decision?.recommendation_reason && variant === 'chat' && (
+        {showDecisionMeta && decision?.recommendation_reason && showChatDetails && (
           <p className="mt-1.5 line-clamp-2 text-xs leading-snug text-ink-muted">
             {decision.recommendation_reason}
           </p>
         )}
 
-        {showDecisionMeta && recommendationScore && variant === 'chat' && (
+        {showDecisionMeta && recommendationScore && showChatDetails && (
           <p className="mt-1.5 line-clamp-1 text-[11px] text-ink-muted" title={recommendationScore.explanation}>
             {recommendationScore.dimensions
               .filter((item) => item.score !== null)
@@ -189,7 +196,7 @@ export function ProductCard({
           </p>
         )}
 
-        <div className="mt-auto flex items-end justify-between pt-2.5">
+        <div className={cn('mt-auto flex items-end justify-between pt-2.5', (compact || list) && 'flex-wrap gap-x-2 gap-y-1.5')}>
           <span className="text-[17px] font-extrabold text-price">{formatPrice(price)}</span>
           <div className="flex items-center gap-1.5">
             {onAskAgent && (
@@ -198,7 +205,10 @@ export function ProductCard({
                   e.stopPropagation()
                   onAskAgent()
                 }}
-                className="flex items-center gap-1 rounded-lg border border-brand-200 bg-[var(--glass-bg)] px-2 py-1.5 text-xs font-medium text-brand-600 backdrop-blur transition hover:bg-brand-500/10 hover:shadow-glow"
+                className={cn(
+                  'flex items-center gap-1 rounded-lg border border-brand-200 bg-[var(--glass-bg)] px-2 py-1.5 text-xs font-medium text-brand-600 backdrop-blur transition hover:bg-brand-500/10 hover:shadow-glow',
+                  (compact || list) && 'dark:border-brand-500/35 dark:text-brand-200',
+                )}
                 title="问欧米"
                 aria-label={`问欧米关于 ${product.title}`}
               >

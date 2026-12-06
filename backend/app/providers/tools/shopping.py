@@ -406,6 +406,13 @@ class GetProductDetailTool(Tool):
         if not p:
             return ToolResult(ok=False, message="找不到这件商品～")
         avg, n = _avg_rating(p)
+        st = getattr(ctx, "state", None)
+        if st is not None and hasattr(st, "retrieved_products"):
+            existing_ids = {item.get("product_id") for item in (st.retrieved_products or []) if isinstance(item, dict)}
+            if p.product_id not in existing_ids:
+                item = ProductDossierTool._state_item(p)
+                item["filter_bucket"] = "primary"
+                st.retrieved_products = [item, *(st.retrieved_products or [])]
         return ToolResult(
             data={
                 "product_id": p.product_id,

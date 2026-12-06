@@ -1,15 +1,17 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Brain, History, ImagePlus, Loader2, MessageCircleHeart, Mic, PenLine, Plus, Search, ShieldCheck, Sparkles } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { History, ImagePlus, Loader2, MessageCircleHeart, Mic, Plus, Sparkles } from 'lucide-react'
 import { useChatStore } from '@/store/chatStore'
 import { useCartStore } from '@/store/cartStore'
 import { useAuthStore } from '@/store/authStore'
 import { getEffectiveUserId } from '@/store/authStore'
 import { api, request } from '@/api/client'
-import { alipayCheckoutUrl } from '@/api/cartPayments'
+import { alipayCheckoutUrl, cartPayments } from '@/api/cartPayments'
 import { CartPaymentDialog } from '@/components/cart/CartPaymentDialog'
+import { ProductPaymentCard } from '@/components/chat/ProductPaymentCard'
 import { ChatInput } from '@/components/chat/ChatInput'
 import { ConversationHistory } from '@/components/chat/ConversationHistory'
 import { ProductSpotlight } from '@/components/product/ProductSpotlight'
@@ -47,19 +49,30 @@ function renderStreamingMarkdown(text: string) {
   return boldMarkers % 2 === 0 ? text : `${text}**`
 }
 
-function statusIconFor(text: string) {
-  if (/理解|需求|意图/.test(text)) return Brain
-  if (/找|检索|搜索|挑选/.test(text)) return Search
-  if (/比对|比较|筛选/.test(text)) return Sparkles
-  if (/核对|依据|验证/.test(text)) return ShieldCheck
-  return PenLine
-}
-
 export function ChatPage() {
   const navigate = useNavigate()
   const [search, setSearch] = useSearchParams()
   const paymentId = search.get('payment')
+  const returnedPaymentId = search.get('return') === 'alipay' ? paymentId : null
+  const returnedProduct = search.get('checkout') === 'product' && search.get('return') === 'alipay'
+  const paymentOwner = useAuthStore((s) => s.userId)
+  const queryClient = useQueryClient()
+  const returnedOrder = useQuery({
+    queryKey: ['chat-product-payment-return', paymentOwner, paymentId],
+    enabled: Boolean(paymentOwner && paymentId && returnedProduct),
+    retry: false,
+    queryFn: async () => {
+      const order = await cartPayments.get(paymentId!)
+      if (!(order.status === 'pending' || order.status === 'closed') || order.mode === 'demo') return order
+      return cartPayments.refresh(order.order_id).catch(() => order)
+    },
+  })
+  const lastPaymentCard = useRef<{ orderId: string; sessionId: string } | null>(null)
+  const paymentReview = useChatStore((s) => s.paymentReview)
   const messages = useChatStore((s) => s.messages)
+  const selectionUpdates = useMemo(() => new Map(messages.flatMap(({ selectionUpdate }) =>
+    selectionUpdate ? [[selectionUpdate.selection_id, selectionUpdate] as const] : [],
+  )), [messages])
   const streamingText = useChatStore((s) => s.streamingText)
   const isStreaming = useChatStore((s) => s.isStreaming)
   const phase = useChatStore((s) => s.phase)
@@ -71,7 +84,6 @@ export function ChatPage() {
   const playTTS = useChatStore((s) => s.playTTS)
   const newConversation = useChatStore((s) => s.newConversation)
   const clearError = useChatStore((s) => s.clearError)
-  const setChatScrollTop = useChatStore((s) => s.setChatScrollTop)
 
   const addToCart = useCartStore((s) => s.addToCart)
   const setCartQuantity = useCartStore((s) => s.setQuantity)
@@ -79,6 +91,20 @@ export function ChatPage() {
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn())
   const setCartContext = useCartStore((s) => s.setContext)
   const sessionId = useChatStore((s) => s.sessionId)
+  useEffect(() => {
+    const order = returnedOrder.data
+    if (!order) return
+    queryClient.setQueryData(['cart-payment', paymentOwner, order.order_id], order)
+    const chat = useChatStore.getState()
+    if (order.conversation_id && order.conversation_id !== chat.conversationId) {
+      void chat.loadConversation(order.conversation_id, { silent: true })
+    }
+  }, [returnedOrder.data, paymentOwner, queryClient])
+  useEffect(() => {
+    if (paymentId && /^[a-f0-9]{32}$/.test(paymentId)) {
+      lastPaymentCard.current = { orderId: paymentId, sessionId }
+    }
+  }, [paymentId, sessionId])
 
   const [historyOpen, setHistoryOpen] = useState(false)
   const [addressForm, setAddressForm] = useState<AddressCreateRequest>(EMPTY_ADDRESS)
@@ -114,46 +140,64 @@ export function ChatPage() {
     navigate(`/product/${productId}`) // 兑底：消息里找不到则进详情页
   }
   const scrollRef = useRef<HTMLDivElement>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
 
   // 同步购物车上下文，保证对话式加购归属正确
   useEffect(() => {
     setCartContext(sessionId, conversationId)
   }, [sessionId, conversationId, setCartContext])
 
-  // 自动滚底：仅在"新消息产生"或"流式进行中"时触发——从详情页返回重挂载时
-  // messages 数量未变，不再强制拉底（用户反馈：应停留在离开前的位置）
-  const prevCountRef = useRef(-1)
+  const openPayment = useCallback((orderId: string) => {
+    lastPaymentCard.current = { orderId, sessionId }
+    setSearch((params) => {
+      params.set('payment', orderId)
+      params.delete('return')
+      return params
+    }, { replace: true })
+  }, [sessionId, setSearch])
+
   useEffect(() => {
-    const grew = messages.length > prevCountRef.current && prevCountRef.current !== -1
-    const firstMount = prevCountRef.current === -1
-    prevCountRef.current = messages.length
-    if (firstMount) {
-      // 首次挂载：有保存位置→恢复（instant）；无→滚底（首次进入/新会话）。
-      // 用 rAF 延到布局完成后执行，否则此时列表高度不足 scrollTop 会被镐回 0
-      const saved = useChatStore.getState().chatScrollTop
-      requestAnimationFrame(() => {
-        if (saved !== null && saved > 0 && scrollRef.current) {
-          scrollRef.current.scrollTop = saved
-        } else {
-          bottomRef.current?.scrollIntoView()
-        }
-      })
+    if (!paymentReview || useChatStore.getState().paymentReview !== paymentReview) return
+    useChatStore.setState({ paymentReview: null })
+    openPayment(paymentReview)
+  }, [paymentReview, openPayment])
+
+  const previousView = useRef<{ sessionId: string; returnedPaymentId: string | null; count: number; streaming: boolean } | null>(null)
+  const followLatestRef = useRef(true)
+  const scrollToLatest = useCallback(() => {
+    const viewport = scrollRef.current
+    if (viewport) viewport.scrollTop = viewport.scrollHeight
+  }, [])
+  const onMessagesReady = useCallback((node: HTMLDivElement | null) => {
+    if (!node) return
+    // The lazy message list may commit after the page's first layout effect.
+    const frame = requestAnimationFrame(() => {
+      if (followLatestRef.current) scrollToLatest()
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [scrollToLatest])
+  useLayoutEffect(() => {
+    const previous = previousView.current
+    previousView.current = { sessionId, returnedPaymentId, count: messages.length, streaming: isStreaming }
+    if (!previous || previous.sessionId !== sessionId || (returnedPaymentId && returnedPaymentId !== previous.returnedPaymentId)) {
+      followLatestRef.current = true
+      scrollToLatest()
       return
     }
-    if (grew || isStreaming) {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
+    const grew = messages.length > previous.count
+    const completed = previous.streaming && !isStreaming
+    const latest = messages.at(-1)
+    if (grew && latest?.role === 'user') followLatestRef.current = true
+    // Keep the answer in view when a recommendation rail is appended after the final token.
+    if (completed && latest?.products.length && !latest.focusAnalysis && !latest.comparison) return
+    if (followLatestRef.current && (grew || isStreaming)) {
+      scrollToLatest()
     }
-  }, [messages, streamingText, isStreaming])
+  }, [messages, streamingText, isStreaming, sessionId, returnedPaymentId, scrollToLatest])
 
-  // 实时记录滚动位置（不能放到 unmount cleanup：React 那时已置空 ref，
-  // 实拍坐实保到的是 null 导致回退到滚底）
   const handleScroll = () => {
     const el = scrollRef.current
     if (!el) return
-    // 流式中的自动滚动不记录，避免把"自动拉到底"当成用户意图
-    if (isStreaming) return
-    setChatScrollTop(el.scrollTop)
+    followLatestRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 96
   }
 
   useEffect(() => {
@@ -191,9 +235,22 @@ export function ChatPage() {
       else toast.error('支付链接无效，请从购物车重试')
       return
     }
+    const reviewOrder = action.order_id
+    if (type === 'cart_payment_review' && reviewOrder && /^[a-f0-9]{32}$/.test(reviewOrder)) {
+      openPayment(reviewOrder)
+      return
+    }
+    if (type === 'payment_status_option' && reviewOrder) {
+      await send(label, { payment_order_id: reviewOrder, check_payment_order: true })
+      return
+    }
+    if (type === 'sku_selection' && action.selection_id && action.selection_option) {
+      await send(label, { selection_id: action.selection_id, selection_option: action.selection_option })
+      return
+    }
     const paymentRoute = /^cart\?payment=([a-f0-9]{32})$/.exec(action.route ?? '')
     if (paymentRoute) {
-      setSearch({ payment: paymentRoute[1] })
+      openPayment(paymentRoute[1])
       return
     }
     if (action.route) {
@@ -272,7 +329,6 @@ export function ChatPage() {
     hasStreamingText: !!streamingText,
   })
   const currentStatus = loadingMessage || `${AGENT_NAME}正在思考…`
-  const StatusIcon = statusIconFor(currentStatus)
 
   return (
     <div className="aurora-bg flex h-full flex-col">
@@ -304,7 +360,7 @@ export function ChatPage() {
       </header>
 
       {/* 消息区 */}
-      <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollRef} onScroll={handleScroll} role="region" aria-label="对话消息" className="min-h-0 flex-1 overflow-y-auto">
         {isEmpty && !isStreaming ? (
           <WelcomeScreen onPick={(t) => send(t)} />
         ) : (
@@ -314,6 +370,9 @@ export function ChatPage() {
                 <MessageBubble
                   key={m.id}
                   message={m}
+                  selection={m.shopCard?.kind === 'sku_picker' && m.shopCard.payload.selection_id
+                    ? selectionUpdates.get(m.shopCard.payload.selection_id) : undefined}
+                  busy={isStreaming}
                   onProductClick={(id) => openSpotlight(id)}
                   onAddToCart={handleAddToCart}
                   onAskAgent={askAgent}
@@ -323,6 +382,7 @@ export function ChatPage() {
                   onPlayTTS={playTTS}
                 />
               ))}
+              <div ref={onMessagesReady} hidden />
             </Suspense>
 
             {/* 流式进行中的助手气泡 */}
@@ -339,29 +399,38 @@ export function ChatPage() {
                       </div>
                     ) : (
                       <div
-                        key={currentStatus}
-                        aria-live="polite"
-                        className="flex items-center gap-2.5 text-sm text-brand-700 animate-fade-in"
+                        role="status"
+                        className="flex min-h-6 items-center gap-2.5 text-sm text-ink-soft"
                       >
-                        <span className="gradient-brand flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-white shadow-glow">
-                          <StatusIcon size={16} aria-hidden="true" />
-                        </span>
+                        <Loader2 size={17} className="shrink-0 text-brand-500 motion-safe:animate-spin" aria-hidden="true" />
                         <span>{currentStatus}</span>
-                        <Loader2 size={15} className="shrink-0 animate-spin text-brand-500" aria-hidden="true" />
                       </div>
                     )}
                   </div>
                 </div>
               </div>
             )}
-            {/* 推荐卡已在 SSE 中锁定，但不抢在回答前打断阅读。先完成实时文字，
-                再把同一份受控结果作为完整消息落盘并统一展示。 */}
-            <div ref={bottomRef} />
           </div>
         )}
       </div>
 
-      <ChatInput onSend={send} disabled={isStreaming} />
+      {returnedProduct && returnedOrder.data?.items[0] && !messages.some(
+        (message) => message.shopCard?.kind === 'product_payment'
+          && message.shopCard.payload.order_id === returnedOrder.data?.order_id,
+      ) && (
+        <div className="mx-auto w-full max-w-3xl px-4 pb-3">
+          <ProductPaymentCard initial={{
+            order_id: returnedOrder.data.order_id, item: returnedOrder.data.items[0],
+            amount_fen: returnedOrder.data.amount_fen, mode: returnedOrder.data.mode,
+          }} />
+        </div>
+      )}
+      {returnedProduct && returnedOrder.isError && (
+        <p role="alert" className="mx-auto px-4 pb-3 text-sm text-ink-muted">{returnedOrder.error.message}</p>
+      )}
+      <ChatInput onSend={(query) => send(query, {
+        payment_order_id: lastPaymentCard.current?.sessionId === sessionId ? lastPaymentCard.current?.orderId : undefined,
+      })} disabled={isStreaming} />
 
       <ConversationHistory open={historyOpen} onClose={() => setHistoryOpen(false)} />
       {spotlight && (
@@ -389,8 +458,9 @@ export function ChatPage() {
           />
         </div>
       </Modal>
-      {paymentId && (
+      {paymentId && !returnedProduct && (
         <CartPaymentDialog key={paymentId} orderId={paymentId} returned={search.get('return') === 'alipay'}
+          restoreConversation
           onClose={() => setSearch((params) => {
             params.delete('payment')
             params.delete('return')

@@ -1,55 +1,23 @@
 import { Minus, Plus, Repeat, Trash2 } from 'lucide-react'
-import type { ChatAction, ShopCard } from '@/api/types'
+import type { ChatAction, ShopCard, SkuSelectionUpdate } from '@/api/types'
 import { ProductImage } from '@/components/ui/ProductImage'
 import { formatPrice } from '@/lib/utils'
+import { ProductPaymentCard } from './ProductPaymentCard'
+import { SkuPicker } from './SkuPicker'
 
 interface ShopActionCardProps {
   card: ShopCard
+  selection?: SkuSelectionUpdate
+  busy?: boolean
   onActionClick?: (action: ChatAction) => void
 }
 
-export function ShopActionCard({ card, onActionClick }: ShopActionCardProps) {
+export function ShopActionCard({ card, selection, busy, onActionClick }: ShopActionCardProps) {
+  if (card.kind === 'product_payment') {
+    return <ProductPaymentCard initial={card.payload} />
+  }
   if (card.kind === 'sku_picker') {
-    const payload = card.payload
-    return (
-      <div className="glass rounded-2xl p-3">
-        <div className="flex items-center gap-3">
-          <ProductImage
-            src={payload.image_url}
-            productId={payload.product_id}
-            alt={payload.title}
-            className="h-16 w-16 shrink-0"
-          />
-          <div className="min-w-0">
-            <p className="text-xs text-ink-muted">{payload.brand}</p>
-            <p className="line-clamp-1 text-sm font-semibold text-ink">{payload.title}</p>
-            <p className="mt-1 text-xs text-ink-soft">请选择规格</p>
-          </div>
-        </div>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {payload.skus.map((sku) => (
-            <button
-              key={sku.sku_id}
-              type="button"
-              onClick={() =>
-                onActionClick?.({
-                  type: 'sku_option',
-                  product_id: payload.product_id,
-                  sku_id: sku.sku_id,
-                  quantity: payload.quantity,
-                  selection_id: payload.selection_id,
-                  label: sku.label,
-                })
-              }
-              className="flex items-center gap-1.5 rounded-xl border border-[var(--field-border)] bg-[var(--surface)] px-3 py-2 text-xs text-ink transition hover:border-brand-400 hover:bg-brand-50 dark:hover:bg-brand-500/10"
-            >
-              <span>{sku.label}</span>
-              <span className="font-semibold text-price">{formatPrice(sku.price)}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-    )
+    return <SkuPicker payload={card.payload} selection={selection} busy={busy} onActionClick={onActionClick} />
   }
 
   if (card.kind === 'cart_summary') {

@@ -36,3 +36,18 @@ def test_guard_rejects_missing_matched_group_from_delivery():
     state.answer_cited_pids = ["tea"]
     report = ResponseGuard().check(state)
     assert not report["group_coverage"]
+
+
+def test_guard_allows_general_advice_and_truthful_disclaimers():
+    state = _state("选饮品可以先看营养标签，零食留意每份的分量。不承诺减肥效果。")
+    ResponseGuard().check(state)
+    assert state.harness_report["passed"]
+
+
+def test_guard_allows_honest_empty_results_and_rejects_specific_invented_recommendations():
+    state = WorkflowState(answer="没找到合适的款，我可以推荐你先放宽预算。")
+    ResponseGuard().check(state)
+    assert state.harness_report["passed"]
+    state.answer = "推荐小米 Buds A999，售价 ¥199。"
+    ResponseGuard().check(state)
+    assert not state.harness_report["passed"]

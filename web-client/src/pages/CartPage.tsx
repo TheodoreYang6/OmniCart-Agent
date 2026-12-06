@@ -92,6 +92,11 @@ export function CartPage() {
       }
       return
     }
+    if (paymentService.data.mode === 'production') {
+      toast.error('正式支付宝结算暂不可用，请稍后重试。')
+      void paymentService.refetch()
+      return
+    }
     const data = await previewCheckout()
     if (data) {
       setPreview(data)

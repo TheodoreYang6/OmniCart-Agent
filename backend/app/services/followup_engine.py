@@ -114,9 +114,9 @@ class FollowUpEngine:
         session_constraints = {}
         conversation_summary = ""
         pending_question = None
-        if conversation_id:
+        if conversation_id or snapshot is not None:
             try:
-                if snapshot is None and user_id:
+                if snapshot is None and conversation_id and user_id:
                     from app.services.conversation_service import get_conversation_service
                     svc = get_conversation_service()
                     snapshot = svc.get_context_snapshot_sync(conversation_id, user_id=user_id)

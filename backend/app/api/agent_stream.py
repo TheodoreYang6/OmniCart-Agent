@@ -1,13 +1,12 @@
 """SSE 流式端点 — 正常推荐 / 商品聚焦分析 / 直接下单"""
 
 import asyncio, json, logging, uuid as _uuid
-from datetime import datetime, timezone
 from typing import AsyncGenerator
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
-from app.workflow.graph import run_workflow
+from app.workflow.omi_react_agent import run_omi_react_agent as run_workflow
 from app.core.identity import Actor, require_user, resolve_public_actor
 from app.core.config import settings
 
@@ -17,8 +16,9 @@ router = APIRouter(prefix="/api/recommend", tags=["stream"])
 # 后台持久化任务引用持有（防 GC 提前回收 create_task）
 _BG_TASKS: set = set()
 
-_STREAM_CHUNK_SIZE = 24
-_STREAM_CHUNK_DELAY_SECONDS = 0.01
+_STREAM_CHUNK_SIZE = 16
+_STREAM_MAX_CHUNKS = 40
+_STREAM_CHUNK_DELAY_SECONDS = 0.024
 
 
 class StreamRequest(BaseModel):
@@ -33,9 +33,15 @@ class StreamRequest(BaseModel):
     target_product_id: str | None = None
     allow_same_category_comparison: bool = False
     fast_mode: bool = False  # 快速回答：跳过LLM，直接模板回复（等价 exec_mode="lite"）
-    exec_mode: str = ""  # P2-1 执行档位 lite/standard/max（max=动态编排按请求灰度）；与业务场景 mode 字段无关
-    deep_think: bool = False  # 深度思考：走 max 档 ReAct 图（受控 Plan-Execute）
+    exec_mode: str = ""  # 执行档位 lite/standard；与业务场景 mode 字段无关
+    # 向后兼容旧版客户端字段（如已发包的 Android APK）；普通模式与深度思考已合并为统一自适应受控架构。
+    deep_think: bool = False
     cart_payment: bool = False
+    turn_id: _uuid.UUID | None = None
+    selection_id: _uuid.UUID | None = None
+    selection_option: str = ""
+    payment_order_id: _uuid.UUID | None = None
+    check_payment_order: bool = False
 
 
 def _sse(event: str, data: str) -> str:
@@ -46,7 +52,7 @@ _STAGE_TEXT = {
     "understanding": "欧米正在理解你的需求",
     "searching": "欧米正在挑选合适的商品",
     "comparing": "欧米正在比对商品差异",
-    "checking": "欧米正在核对推荐依据",
+    "checking": "欧米正在检查商品和价格",
     "answering": "欧米正在整理建议",
 }
 
@@ -55,13 +61,6 @@ def _stage(stage: str) -> str:
     payload = json.dumps({"version": "chat_event_v1", "stage": stage, "text": _STAGE_TEXT[stage]}, ensure_ascii=False)
     # status 保留给 Web 等存量客户端；stage 是 Android 新的结构化事件。
     return _sse("stage", payload) + _sse("status", payload)
-
-
-def _recommendation_sections(state):
-    from app.services.recommendation_brief import build_recommendation_brief
-
-    primary, alternatives = build_recommendation_brief(state)
-    return _slim_products(primary), _slim_products(alternatives)
 
 
 def _public_decision_results(state, primary: list[dict], alternatives: list[dict]) -> list[dict]:
@@ -95,8 +94,12 @@ def _public_decision_results(state, primary: list[dict], alternatives: list[dict
     return public
 
 
-def _recommendation_event_payload(state) -> dict:
-    primary, alternatives = _recommendation_sections(state)
+def _recommendation_event_payload(state, sections: tuple[list[dict], list[dict]] | None = None) -> dict:
+    if sections is None:
+        from app.services.recommendation_brief import build_recommendation_brief
+
+        sections = build_recommendation_brief(state)
+    primary, alternatives = (_slim_products(products) for products in sections)
     focus_pid = getattr(state, "focus_product_id", "") or ""
     dossier = (getattr(state, "product_dossiers", {}) or {}).get(focus_pid) or {}
     dossier_summary = ({
@@ -145,9 +148,9 @@ def _recommendation_event_payload(state) -> dict:
 
 
 def _result_with_recommendations(
-    state, *, session_id: str, conversation_id: str, answer: str, analysis_alternatives: list | None = None, **extra
+    state, recommendation: dict, *, session_id: str, conversation_id: str, answer: str,
+    analysis_alternatives: list | None = None, **extra,
 ) -> dict:
-    recommendation = _recommendation_event_payload(state)
     result = {
         "session_id": session_id,
         "conversation_id": conversation_id,
@@ -223,18 +226,8 @@ async def _generate_title(cid: str, user_id: str, conv_svc, first_query: str, fi
 
 
 # ============================================================
-# 辅助: 写入聚焦商品到 conversation context_snapshot（读取/地址解析已收敛到 ShopActionAgent）
+# 辅助: 商品聚焦分析的页面展示
 # ============================================================
-async def _write_focus_product(conv_svc, conversation_id: str, product, user_id: str):
-    """问欧米点击时锁定商品 → context_snapshot"""
-    if not conv_svc or not conversation_id:
-        return
-    try:
-        await conv_svc.set_focus_product(conversation_id, product, user_id=user_id)
-    except Exception as e:
-        logger.warning(f"Failed to write focus_product: {e}")
-
-
 def _build_focus_analysis(dossier: dict) -> dict:
     review = dossier.get("review_summary") or {}
     highlights: list[str] = []
@@ -370,10 +363,12 @@ def _focused_answer(dossier: dict, product: dict, message: str) -> str:
 
 
 async def _stream_plain_text(text: str) -> AsyncGenerator[str, None]:
-    """用自然语义小段推送确定性回答，避免 Markdown 字符逐 token 闪现。"""
-    for offset in range(0, len(text), _STREAM_CHUNK_SIZE):
-        yield _sse("token", json.dumps({"text": text[offset:offset + _STREAM_CHUNK_SIZE]}, ensure_ascii=False))
-        await asyncio.sleep(_STREAM_CHUNK_DELAY_SECONDS)
+    """分段交付已核验的文字，长答复也限制推送间隔的总耗时。"""
+    chunk_size = max(_STREAM_CHUNK_SIZE, (len(text) + _STREAM_MAX_CHUNKS - 1) // _STREAM_MAX_CHUNKS)
+    for offset in range(0, len(text), chunk_size):
+        if offset:
+            await asyncio.sleep(_STREAM_CHUNK_DELAY_SECONDS)
+        yield _sse("token", json.dumps({"text": text[offset:offset + chunk_size]}, ensure_ascii=False))
 
 
 async def _collect_answer(request: Request, upstream, *, fallback: str = "") -> str | None:
@@ -460,226 +455,172 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
 
     async def gen() -> AsyncGenerator[str, None]:
         sid = req.session_id or str(_uuid.uuid4())[:8]
-        uid = actor.user_id
+        uid = actor.user_id if actor.kind in {"user", "guest"} else ""
         # 游客只拥有本次请求的临时身份；不能读写会话、偏好或购物上下文。
         can_persist = actor.is_authenticated
         cid = req.conversation_id if can_persist else ""
         msg = req.message or ""
         logger.info(
-            "chat stream start request=%s mode=%s actor=%s image=%s deep=%s",
-            sid, req.mode, actor.kind, bool(req.image_url), bool(req.deep_think),
+            "chat stream start request=%s mode=%s actor=%s image=%s",
+            sid, req.mode, actor.kind, bool(req.image_url),
         )
         yield _stage("understanding")
 
-        # ---- 初始化 conv_svc ----
-        conv_svc = None
-        try:
-            from app.services.conversation_service import get_conversation_service
-
-            conv_svc = get_conversation_service()
-        except Exception as e:
-            logger.warning(f"conv_svc init failed: {e}")
-
-        # P0-3: 会话创建/用户消息落库上移到支付与购物块之前——
-        # 支付/报告/购物等早退轮次同样入历史，且后续 pending 快照有真实 cid 可写
-        if can_persist and conv_svc:
-            try:
-                conv_result = await conv_svc.aget_or_create(
-                    user_id=uid,
-                    session_id=sid,
-                    conversation_id=cid,
-                )
-                cid = conv_result["conversation_id"]
-            except Exception:
-                pass
-            if cid:
-                try:
-                    await conv_svc.aappend_user_message(
-                        conversation_id=cid,
-                        user_id=uid,
-                        session_id=sid,
-                        content=req.message,
-                        image_url=req.image_url or "",
-                    )
-                except Exception:
-                    pass
-
+        from app.context.conversation_assembler import get_conversation_context_assembler
         from app.framework.tools import ToolContext
+        from app.schemas.workflow import WorkflowState
         from app.services.chat_shopping_router import run_shopping_turn
+        from app.services.conversation_service import get_conversation_service
+        from app.services.session_turn_buffer import get_session_turn_buffer
 
+        conv_svc = get_conversation_service() if can_persist else None
+        if conv_svc:
+            try:
+                conversation = await conv_svc.aget_or_create(user_id=uid, session_id=sid, conversation_id=cid)
+                cid = conversation["conversation_id"]
+            except Exception:
+                logger.warning("Could not open chat conversation")
+                cid = ""
+        turn = await get_conversation_context_assembler().load_chat_turn(
+            conv_svc, user_id=uid, conversation_id=cid, session_id=sid,
+            turn_id=req.turn_id.hex if req.turn_id else "",
+        )
+        # The current message is appended after the prior context was loaded.
+        if conv_svc and cid:
+            try:
+                await conv_svc.aappend_user_message(
+                    conversation_id=cid, user_id=uid, session_id=sid, content=msg, image_url=req.image_url or "",
+                    metadata={"turn_id": req.turn_id.hex} if req.turn_id else None,
+                )
+            except Exception:
+                logger.warning("Could not persist user chat message")
+
+        async def persist_reply(result: dict, state=None, *, focus=None):
+            products = [
+                {key: card.get(key) for key in ("product_id", "title", "brand", "price")}
+                for card in result.get("products", []) if card.get("product_id")
+            ]
+            constraints = (
+                state.constraints.model_dump(exclude_none=True) if state is not None else None
+            )
+            if conv_svc and cid:
+                metadata = {key: result[key] for key in ("actions", "shop_card", "selection_update") if result.get(key)}
+                if req.turn_id:
+                    metadata["turn_id"] = req.turn_id.hex
+                if products:
+                    metadata["displayed_products"] = products
+                if focus:
+                    metadata["focus_product"] = focus
+                try:
+                    saved = await conv_svc.aappend_assistant_message(
+                        conversation_id=cid, user_id=uid, session_id=sid, content=result["answer"],
+                        product_refs=[product["product_id"] for product in products], metadata=metadata,
+                    )
+                    result["message_id"] = saved["message_id"]
+                    if state is not None:
+                        await conv_svc.apersist_answer_context(
+                            conversation_id=cid, user_id=uid, state=state, answer=result["answer"],
+                            displayed_products=products, focus=focus,
+                            displayed_message_id=saved["message_id"],
+                        )
+                except Exception:
+                    logger.warning("Could not persist assistant chat message")
+            get_session_turn_buffer().record_turn(
+                sid, user_id=uid, conversation_id=cid, user_query=msg or "查看图片",
+                assistant_answer=result["answer"], intent=getattr(state, "intent", ""),
+                products=products, constraints=constraints,
+            )
+
+        prefill = WorkflowState(user_query=msg, image_url=req.image_url, chat_context=turn)
+        focus_pid = ""
+        if req.mode in {"product_focused_analysis", "same_category_comparison"} and req.target_product_id:
+            from app.repositories.product_repo import get_product_repo
+
+            product = get_product_repo().get_by_id(req.target_product_id.strip())
+            if product:
+                focus_pid = product.product_id
+                turn["snapshot"]["explicit_products"] = {"focus": {
+                    "product_id": focus_pid, "title": product.title, "price": product.base_price,
+                }}
+        if req.image_url:
+            from app.workflow.graph import _node_visual
+
+            await _node_visual(prefill)
+            resolution = prefill.product_resolution or {}
+            turn["snapshot"]["visual_match"] = {
+                "type": resolution.get("match_type", "unresolved"),
+                "name": (prefill.visual_result or {}).get("product_name", ""),
+            }
+            if resolution.get("match_type") == "exact_product" and len(prefill.resolved_product_ids) == 1:
+                from app.repositories.product_repo import get_product_repo
+
+                match = get_product_repo().get_by_id(prefill.resolved_product_ids[0])
+                if match:
+                    turn["snapshot"].setdefault("explicit_products", {})["image"] = {
+                        "product_id": match.product_id, "title": match.title, "price": match.base_price,
+                    }
+            yield _sse("visual_result", json.dumps({
+                "version": "chat_event_v1", "visual_result": _safe_dump(prefill.visual_result or {}),
+                "product_resolution": _safe_dump(resolution),
+            }, ensure_ascii=False, default=str))
+
+        import hashlib
+
+        ctx = ToolContext(
+            user_id=uid, session_id=sid, conversation_id=cid, args_raw=msg,
+            turn_id=req.turn_id.hex if req.turn_id else "",
+            request_fingerprint=hashlib.sha256(json.dumps([
+                sid, req.conversation_id, msg, req.image_url, req.mode, req.target_product_id,
+                req.selection_id, req.selection_option, req.payment_order_id,
+                req.check_payment_order,
+            ], default=str).encode()).hexdigest(),
+        )
         shopping = await run_shopping_turn(
-            ToolContext(user_id=uid, session_id=sid, conversation_id=cid, args_raw=msg), conv_svc,
-            authenticated=can_persist,
-            payment_available=req.cart_payment and settings.report_payment_mode != "disabled",
-            catalogue_only=bool(req.image_url) or req.mode != "normal_recommend",
+            ctx, conv_svc, authenticated=can_persist,
+            payment_available=req.cart_payment and settings.report_payment_mode != "disabled", turn=turn,
+            selection=(req.selection_id.hex, req.selection_option) if req.selection_id else None,
+            payment_order_id=req.payment_order_id.hex if req.payment_order_id else "",
+            check_payment_order=req.check_payment_order,
         )
         shopping_prefix = shopping.message if shopping and shopping.data.get("workflow_after") else ""
         if shopping and shopping.data.get("cart_changed"):
             yield _sse("cart_changed", "{}")
         if shopping is not None and not shopping_prefix:
             data = shopping.data
+            shop_status = ("rejected" if data.get("requires_login") else
+                           "needs_input" if data.get("needs_selection") or data.get("needs_sku") or data.get("clarify") else
+                           "success" if shopping.ok else "failed")
             payload = {
                 "answer": shopping.message, "products": [], "decision_results": [],
                 "shop_action": True, "conversation_id": cid, "session_id": sid,
                 "actions": shopping.actions, "shop_card": data.get("shop_card"),
+                "shop_status": shop_status,
+                "tool_trace_summary": [
+                    {"name": item["skill_name"], "status": item["status"], "latency_ms": item["latency_ms"]}
+                    for item in ctx.tool_trace
+                ],
             }
+            if data.get("selection_update"):
+                payload["selection_update"] = data["selection_update"]
             if data.get("requires_login"):
                 payload["requires_login"] = True
-            if can_persist and conv_svc and cid and shopping.message:
-                try:
-                    await conv_svc.aappend_assistant_message(
-                        conversation_id=cid, user_id=uid, session_id=sid, content=shopping.message,
-                        metadata={"shop_card": data.get("shop_card"), "actions": shopping.actions},
-                    )
-                except Exception:
-                    logger.debug("Could not persist shopping reply")
+            if req.image_url:
+                payload["visual_result"] = _safe_dump(prefill.visual_result or {})
+                payload["product_resolution"] = _safe_dump(prefill.product_resolution or {})
+            await persist_reply(payload)
             async for event in _stream_plain_text(shopping.message):
                 yield event
             yield _sse("result", json.dumps(payload, ensure_ascii=False, default=str))
             yield _sse("done", json.dumps({"finish_reason": "login_required" if data.get("requires_login") else "stop"}))
             return
 
-        from langgraph.errors import GraphRecursionError
-        from app.core.config import ENABLE_AGENT_LOOP
-
-        if ENABLE_AGENT_LOOP and req.deep_think and req.mode == "normal_recommend":
-            from app.framework.blackboard import Blackboard, reset_current_board, set_current_board
-            from app.schemas.workflow import WorkflowState as _WS
-
-            # 门控已要求 req.deep_think，故档位固定为 max（Plan-Execute）。
-            _loop_state = _WS(
-                session_id=sid, user_id=uid, conversation_id=cid, user_query=msg,
-                image_url=req.image_url, mode="max", allow_tool_writes=False,
-            )
-            # 深度模式只在 Loop 前做 Router，不做前置泛检索。检索是受控工具，
-            # 必须由 ReAct 在拿到 Router Plan 后按需调用；此前“预检索 + Loop 再搜”
-            # 会为同一个目标重复 embedding、rerank 与 LLM Filter。
-            try:
-                from app.workflow.graph import _node_router, _node_visual
-
-                yield _stage("understanding")
-                _loop_state = await _node_visual(_loop_state)
-                _loop_state = await _node_router(_loop_state)
-            except Exception as exc:  # Loop 仍可在 Router 降级时自主理解请求
-                logger.warning("deep router preflight degraded: %s", exc)
-            # 请求级黑板：工具的 ToolResult.artifacts 经 build_tool_ctx 落到这块板上。
-            _bb_token = set_current_board(Blackboard())
-            _loop_ok = False
-            _loop_actions: list = []  # 工具产出的交互动作（如 sku_option 规格选择按钮）
-            try:
-                # ReAct 图（standard/max 双档同构，移植 amap chat_agent 的编排结构）。
-                # status 事件从 trace_steps 增量派生 —— 图节点返回 state patch，没有向
-                # SSE 直推事件的通道，而 trace 本就逐步记录了"做了什么"，拿它当事件源
-                # 就不必新建一层事件总线。
-                from app.workflow.react import get_react_workflow, run_config
-                from app.workflow.react.common import status_text as _status_text
-
-                # standard 档（纯 ReAct，不产 todo 计划）目前只由单测与 OmniAgent 薄壳
-                # 覆盖：默认非深度请求仍走下方 pipeline，把它也换成图是另一个量级的变更。
-                _mode = _loop_state.mode
-                _seen = 0
-                async for _chunk in get_react_workflow(_mode).astream(_loop_state, config=run_config(_mode)):
-                    for _node_out in _chunk.values():
-                        if not isinstance(_node_out, dict):
-                            continue
-                        _loop_state = _WS(**_node_out)
-                        for _tr in (_loop_state.trace_steps or [])[_seen:]:
-                            _txt = _status_text(_tr.get("action", ""))
-                            if _txt:
-                                action = _tr.get("action", "")
-                                stage = (
-                                    "checking"
-                                    if any(k in action for k in ("check", "verify", "finalize"))
-                                    else "comparing"
-                                    if any(k in action for k in ("search", "retrieve", "tool"))
-                                    else "understanding"
-                                )
-                                yield _stage(stage)
-                        _seen = len(_loop_state.trace_steps or [])
-                # 工具产出的交互动作（sku_option 规格选择等）必须透传，否则多规格商品
-                # 加购时前端的规格选择按钮会消失，用户只能纯对话选。
-                _loop_actions = list(_loop_state.tool_actions or [])
-                _loop_ok = True
-            except GraphRecursionError:
-                # 递归上限先于 check_iteration 触发 == 预算守卫失效，是编程错误而非
-                # LLM 抖动。单独记 ERROR + 堆栈，否则会和瞬时故障一起被 warning 淹没，
-                # 生产上表现为"深度思考静默退化成 pipeline"，极难察觉。
-                logger.error(
-                    "react graph hit recursion limit — budget guard is not the binding constraint, check run_config()",
-                    exc_info=True,
-                )
-            except Exception as e:  # noqa: BLE001 — LLM 异常降级到既有 workflow
-                logger.warning(f"agent loop failed, falling back to workflow: {e}")
-            finally:
-                reset_current_board(_bb_token)
-
-            if _loop_ok:
-                # ReAct content 属于推理/工具协议，不能作为终稿。卡片锁定后由同一
-                # AnswerContext 生成真实流式回答，深度模式与普通模式不再有两套上下文。
-                from app.workflow.graph import _node_decision, _node_reranker, get_response_agent, get_response_guard
-
-                try:
-                    # 工具运行时已完成 V9 rerank/filter 的请求会跳过重复精排；这里仅在
-                    # Loop 收敛后统一补一次决策，保证卡片、简报与终稿共享同一结果集。
-                    _loop_state = await _node_reranker(_loop_state)
-                    _loop_state = await _node_decision(_loop_state)
-                    _recommendation_sections(_loop_state)
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"loop answer generation failed: {e}")
-                yield _stage("checking")
-                yield _sse(
-                    "recommendations",
-                    json.dumps(_recommendation_event_payload(_loop_state), ensure_ascii=False, default=str),
-                )
-                yield _stage("answering")
-                from app.verification.response_delivery import finalize_response
-
-                candidate = await _collect_answer(raw_request, get_response_agent().generate_stream(_loop_state))
-                if candidate is None:
-                    return
-                from app.services.recommendation_brief import build_recommendation_brief
-
-                primary, _ = build_recommendation_brief(_loop_state)
-                _answer = finalize_response(_loop_state, candidate, get_response_guard(), cards=primary)
-                if shopping_prefix:
-                    _answer = shopping_prefix + "\n\n" + _answer
-                _payload = _result_with_recommendations(
-                    _loop_state,
-                    session_id=sid,
-                    conversation_id=cid,
-                    answer=_answer,
-                    skill_executions=_safe_dump(_loop_state.skill_executions or []),
-                    agent_loop=True,
-                    deep_think=req.deep_think,
-                )
-                if _loop_actions:
-                    _payload["actions"] = _safe_dump(_loop_actions)
-                # 持久化：助手消息 + last_products 快照（供下一轮指代）
-                if can_persist and conv_svc and cid:
-                    try:
-                        await conv_svc.aappend_assistant_message(
-                            conversation_id=cid, user_id=uid, session_id=sid, content=_answer
-                        )
-                        await conv_svc.apersist_answer_context(
-                            conversation_id=cid, user_id=uid, state=_loop_state, answer=_answer,
-                        )
-                    except Exception:  # noqa: BLE001
-                        pass
-                async for event in _stream_plain_text(_answer):
-                    yield event
-                yield _sse("result", json.dumps(_payload, ensure_ascii=False, default=str))
-                yield _sse("done", json.dumps({"finish_reason": "stop"}))
-                return
-            # Loop 失败 → 继续落入下方既有链路（购物门控 / workflow）
-
         # ================================================================
-        # 以下是原有的推荐/聚焦分析流程 (保持不变)
+        # 统一自适应导购主链路（普通模式与深度思考已合并为单一受控架构）
         # ================================================================
         import time as _time
 
         _t_total_start = _time.perf_counter()
 
-        focus_pid = (req.target_product_id or "").strip() if req.mode in {"product_focused_analysis", "same_category_comparison"} else ""
         is_focused = bool(focus_pid)
 
         # P2-2: 检索/生成前发中间态（前端未订阅的事件类型会静默忽略）
@@ -700,14 +641,9 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                 from app.services.followup_engine import get_followup_engine
 
                 engine = get_followup_engine()
-                # 预取 snapshot（async + 内存缓存），避免 detect 内部同步 PG 读阻塞事件循环
-                _snap = None
-                try:
-                    if can_persist and cid:
-                        _snap = await conv_svc.aget_context_projection(cid, user_id=uid)
-                except Exception:
-                    _snap = None
-                fu = engine.detect(conversation_id=cid, session_id=sid, current_query=req.message, snapshot=_snap)
+                fu = engine.detect(
+                    conversation_id=cid, session_id=sid, current_query=req.message, snapshot=turn["snapshot"],
+                )
                 if fu.get("is_follow_up") and fu.get("context_prompt"):
                     enriched_query = f"{route_query}\n\n{fu['context_prompt']}"
                 if fu.get("updated_constraints"):
@@ -780,7 +716,6 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
             from app.agents.decision_agent import DecisionAgent
             from app.providers.tools.shopping import build_product_dossier
             from app.repositories.product_repo import get_product_repo
-            from app.schemas.workflow import WorkflowState
             from app.services.recommendation_brief import build_recommendation_brief
 
             target_pid = focus_pid
@@ -793,7 +728,8 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
             if not target:
                 answer = "抱歉，我没找到这件商品的信息。你可以重新从商品页点一下，我马上帮你核对～"
                 yield _stage("answering")
-                yield _sse("token", json.dumps({"text": answer}, ensure_ascii=False))
+                async for event in _stream_plain_text(answer):
+                    yield event
                 yield _sse("result", json.dumps({
                     "session_id": sid, "conversation_id": cid, "answer": answer,
                     "products": [], "focus_analysis": None, "comparison": None,
@@ -801,7 +737,6 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                 yield _sse("done", json.dumps({"finish_reason": "stop"}))
                 return
 
-            await _write_focus_product(conv_svc, cid, target, uid)
             target_dossier = build_product_dossier(target, "overview")
             repo = get_product_repo()
             focus_state = WorkflowState(
@@ -816,6 +751,7 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                 retrieval_scope="exact_product",
                 resolved_product_ids=[target.product_id],
                 focus_product_id=target.product_id,
+                chat_context=turn,
                 product_dossiers={target.product_id: target_dossier},
                 product_resolution={
                     "match_type": "exact_product",
@@ -828,16 +764,8 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                 sufficiency_report={"sufficient": target_dossier.get("evidence_status") == "证据充分"},
             )
             await DecisionAgent().execute(focus_state)
-            primary_products, alternative_products = build_recommendation_brief(focus_state)
+            sections = build_recommendation_brief(focus_state)
             focus_decision = (focus_state.decision_results or [{}])[0]
-
-            # 和普通推荐使用完全一致的交付顺序：先锁定可信商品卡，随后再给
-            # 单品档案或同类横向表，最后才开始自然语言 token 流。这样 Web 与
-            # Android 可以共用一套状态机，不需要根据“问欧米”反转渲染顺序。
-            yield _sse(
-                "recommendations",
-                json.dumps(_recommendation_event_payload(focus_state), ensure_ascii=False, default=str),
-            )
 
             if comparison_requested:
                 yield _stage("comparing")
@@ -852,8 +780,6 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                 )
                 comparison["version"] = "chat_event_v1"
                 focus_state.product_dossiers.update(comparison_dossiers)
-                yield _stage("checking")
-                yield _sse("comparison", json.dumps(comparison, ensure_ascii=False, default=str))
             else:
                 focus_analysis = _build_focus_analysis(target_dossier)
                 focus_analysis["version"] = "chat_event_v1"
@@ -861,8 +787,6 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                 focus_analysis["match_label"] = focus_decision.get("match_label", "")
                 focus_analysis["why_it_fits"] = focus_decision.get("why_it_fits", "")
                 focus_analysis["caution"] = focus_decision.get("caution", "")
-                yield _stage("checking")
-                yield _sse("focus_analysis", json.dumps(focus_analysis, ensure_ascii=False, default=str))
 
             yield _stage("answering")
             from app.verification.response_delivery import finalize_response
@@ -878,51 +802,35 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                     COMPARISON_RESPONSE_SYSTEM,
                 )
             else:
-                cards = None
+                cards = sections[0]
                 upstream = get_response_agent().generate_stream(focus_state)
 
             candidate = await _collect_answer(raw_request, upstream)
             if candidate is None:
                 return
-            answer = finalize_response(focus_state, candidate, get_response_guard(), cards=cards)
+            yield _stage("checking")
+            answer = finalize_response(focus_state, candidate, get_response_guard(), cards=cards,
+                                       source="comparison" if comparison_requested else "final_writer")
             if shopping_prefix:
                 answer = shopping_prefix + "\n\n" + answer
-            result = _result_with_recommendations(
-                focus_state, session_id=sid, conversation_id=cid, answer=answer,
-            )
-            if comparison_requested:
-                result["comparison"] = comparison
-            else:
-                result["focus_analysis"] = focus_analysis
-            if can_persist and conv_svc and cid:
-                try:
-                    await conv_svc.aappend_assistant_message(
-                        conversation_id=cid, user_id=uid, session_id=sid, content=answer,
-                        product_refs=[p["product_id"] for p in result["products"] if p.get("product_id")],
-                    )
-                    focus_record = {
-                        "product_id": target.product_id,
-                        "title": target.title,
-                        "brand": target.brand,
-                        "category": target.category,
-                        "sub_category": target.sub_category,
-                        "price": target.base_price,
-                        "locked_at": datetime.now(timezone.utc).isoformat(),
-                    }
-                    await conv_svc.aupdate_context_snapshot(cid, {
-                        "focus_product": focus_record,
-                        "last_products": [
-                            {key: product.get(key) for key in ("product_id", "title", "brand", "price")}
-                            for product in result["products"] if product.get("product_id")
-                        ] or [focus_record],
-                        "last_products_at": focus_record["locked_at"],
-                        "pending_question": None,
-                    }, user_id=uid)
-                except Exception:
-                    pass
             async for event in _stream_plain_text(answer):
                 yield event
 
+            recommendation = _recommendation_event_payload(focus_state, sections)
+            result = _result_with_recommendations(
+                focus_state, recommendation, session_id=sid, conversation_id=cid, answer=answer,
+            )
+            if comparison_requested:
+                detail_event, detail = "comparison", comparison
+            else:
+                detail_event, detail = "focus_analysis", focus_analysis
+            result[detail_event] = detail
+            await persist_reply(result, focus_state, focus={
+                "product_id": target.product_id, "title": target.title, "brand": target.brand,
+                "category": target.category, "sub_category": target.sub_category, "price": target.base_price,
+            })
+            yield _sse("recommendations", json.dumps(recommendation, ensure_ascii=False, default=str))
+            yield _sse(detail_event, json.dumps(detail, ensure_ascii=False, default=str))
             yield _sse("result", json.dumps(result, ensure_ascii=False, default=str))
             yield _sse("done", json.dumps({"finish_reason": "stop"}))
 
@@ -934,13 +842,17 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
             comparison = None
             cross_category = []
 
-            # 构建 prefill (FollowUpEngine 检测到的追问约束)
+            # 构建 prefill (FollowUpEngine 检测到的追问约束与指代锁定)
             _t_wf = _time.perf_counter()
             profile_avoid = hints_result.get("avoid_tags") or []
-            prefill = _build_constraint_prefill(followup_constraints, profile_avoid)
-            # 真流式：no_response 图只跑到 decision，回答由下方 generate_stream 边生成边推
+            constraint_state = _build_constraint_prefill(followup_constraints, profile_avoid)
+            if constraint_state is not None:
+                prefill.constraints = constraint_state.constraints
+            if not req.image_url and follow_up.get("resolved_product_id"):
+                prefill.resolved_product_ids = [follow_up["resolved_product_id"]]
+            # 纯血受控 Omi ReAct 主引擎：传入干净的 route_query，不拼脏提示词污染对话历史
             state = await run_workflow(
-                user_query=enriched_query,
+                user_query=route_query,
                 image_url=req.image_url,
                 session_id=sid,
                 user_id=uid,
@@ -952,8 +864,6 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                 fast_mode=req.fast_mode,
                 mode=req.exec_mode,
             )
-            # profile / FollowUp 扩写只服务 Router 与 retrieval。图结束后将
-            # 用户原话恢复为最终回答上下文的当前请求，避免泄露内部拼接语料。
             state.user_query = req.message
             state.user_query_original = None
             logger.info(
@@ -962,39 +872,33 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
             if hasattr(state, "timing") and state.timing:
                 logger.info(f"⏱ breakdown: {json.dumps(state.timing, ensure_ascii=False, default=str)}")
 
-            # Visual recognition is a user-facing fact, not merely a retrieval
-            # hint. It arrives before cards/prose so clients can explain what
-            # was actually recognised instead of silently recommending.
-            if req.image_url:
-                visual_payload = {
-                    "version": "chat_event_v1",
-                    "visual_result": _safe_dump(getattr(state, "visual_result", None) or {}),
-                    "product_resolution": _safe_dump(getattr(state, "product_resolution", {}) or {}),
-                }
-                yield _sse("visual_result", json.dumps(visual_payload, ensure_ascii=False, default=str))
-
-            # 商品卡可以先送达，正文在 Guard 完成后统一发送。
             from app.services.recommendation_brief import build_recommendation_brief
-
-            primary, _ = build_recommendation_brief(state)
-            yield _stage("checking")
-            yield _sse(
-                "recommendations", json.dumps(_recommendation_event_payload(state), ensure_ascii=False, default=str)
-            )
-            yield _stage("answering")
-            _t_resp = _time.perf_counter()
             from app.verification.response_delivery import finalize_response
             from app.workflow.graph import get_response_agent, get_response_guard
 
-            candidate = state.answer or await _collect_answer(raw_request, get_response_agent().generate_stream(state))
+            sections = build_recommendation_brief(state)
+            if getattr(state, "adaptive_refined", False):
+                yield _stage("comparing")
+            _t_resp = _time.perf_counter()
+            candidate = "" if sections[0] else (state.answer or "").strip()
+            source = "dialogue"
+            if not candidate:
+                yield _stage("answering")
+                candidate = await _collect_answer(raw_request, get_response_agent().generate_stream(state))
+                source = "final_writer" if sections[0] else "dialogue_writer"
             if candidate is None:
                 return
-            answer = finalize_response(state, candidate, get_response_guard(), cards=primary)
+            yield _stage("checking")
+            answer = finalize_response(state, candidate, get_response_guard(), cards=sections[0], source=source)
             if shopping_prefix:
                 answer = shopping_prefix + "\n\n" + answer
             state.timing["response_ms"] = round((_time.perf_counter() - _t_resp) * 1000)
+            async for event in _stream_plain_text(answer):
+                yield event
+
+            recommendation = _recommendation_event_payload(state, sections)
             result = _result_with_recommendations(
-                state,
+                state, recommendation,
                 session_id=sid,
                 conversation_id=cid,
                 answer=answer,
@@ -1009,20 +913,18 @@ async def recommend_stream(req: StreamRequest, raw_request: Request, actor: Acto
                 target_product_analysis=target_analysis,
                 comparison_table=comparison,
                 cross_category=cross_category,
+                adaptive_refined=bool(getattr(state, "adaptive_refined", False)),
+                adaptive_gaps=_safe_dump(getattr(state, "adaptive_gaps", []) or []),
+                adaptive_refine_rounds=int(getattr(state, "adaptive_refine_rounds", 0) or 0),
+                skill_executions=_safe_dump(getattr(state, "skill_executions", []) or []),
             )
-            if can_persist and conv_svc and cid:
-                await conv_svc.aappend_assistant_message(
-                    conversation_id=cid, user_id=uid, session_id=sid, content=answer,
-                    product_refs=[p["product_id"] for p in result["products"] if p.get("product_id")],
-                )
-                await conv_svc.apersist_answer_context(conversation_id=cid, user_id=uid, state=state, answer=answer)
-                if not (await conv_svc.get_context_snapshot(cid, user_id=uid)).get("title"):
-                    task = asyncio.create_task(_generate_title(cid, uid, conv_svc, req.message, answer[:200]))
-                    _BG_TASKS.add(task)
-                    task.add_done_callback(_BG_TASKS.discard)
-            async for event in _stream_plain_text(answer):
-                yield event
+            await persist_reply(result, state)
+            if conv_svc and cid and not turn["snapshot"].get("title"):
+                task = asyncio.create_task(_generate_title(cid, uid, conv_svc, req.message, answer[:200]))
+                _BG_TASKS.add(task)
+                task.add_done_callback(_BG_TASKS.discard)
 
+            yield _sse("recommendations", json.dumps(recommendation, ensure_ascii=False, default=str))
             yield _sse("result", json.dumps(result, ensure_ascii=False, default=str))
             yield _sse("done", json.dumps({"finish_reason": "stop"}))
 

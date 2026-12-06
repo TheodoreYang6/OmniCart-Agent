@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from sqlalchemy import (
     Boolean, Column, DateTime, Integer, Numeric, String, Text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 
 from app.models import Base
 
@@ -34,3 +35,17 @@ class CartItemModel(Base):
 
     def __repr__(self):
         return f"<CartItem {self.cart_item_id} {self.title[:20]}>"
+
+
+class ChatCartActionModel(Base):
+    __tablename__ = "chat_cart_actions"
+
+    user_id = Column(String(64), primary_key=True)
+    turn_id = Column(String(32), primary_key=True)
+    step = Column(String(16), primary_key=True)
+    fingerprint = Column(String(64), nullable=False)
+    action = Column(String(64), nullable=False)
+    arguments = Column(JSONB, nullable=False)
+    result = Column(JSONB, nullable=False)
+    terminal = Column(Boolean, nullable=False)
+    execution_id = Column(String(32), nullable=False)

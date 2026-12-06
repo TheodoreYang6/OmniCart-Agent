@@ -14,6 +14,7 @@ import pytest
 from app.api.report_payments import _view
 from app.services.payment_settlement import _reconcile
 from app.core.config import settings
+from app.core.identity import Actor
 from app.models.report_order import ReportOrderModel
 from app.services.alipay_report_gateway import AlipayReportGateway, _signing_text, _verified_json_field
 
@@ -91,6 +92,57 @@ def test_cart_checkout_returns_to_the_entry_point(gateway, rsa_pair, order, chan
     assert returned.path == page
     assert parse_qs(returned.query) == {"payment": [order.order_id], "return": ["alipay"]}
     assert fields.pop("sign") == sign(rsa_pair[0], _signing_text(fields))
+
+
+def test_production_cashier_signs_https_return_and_notification(gateway, rsa_pair, order, monkeypatch):
+    origin = "https://shop.example.com"
+    callback = origin + "/api/report-payments/alipay/notify"
+    monkeypatch.setattr(settings, "alipay_web_origin", origin)
+    monkeypatch.setattr(settings, "alipay_notify_url", callback)
+    order.kind = "cart"
+    order.environment = "production"
+    production = AlipayReportGateway("production")
+    url = urlsplit(production.checkout_url(order))
+    fields = {key: values[0] for key, values in parse_qs(url.query).items()}
+    assert url.hostname == "openapi.alipay.com"
+    assert fields["return_url"].startswith(origin + "/cart?")
+    assert fields["notify_url"] == callback
+    assert fields.pop("sign") == sign(rsa_pair[0], _signing_text(fields))
+
+
+def test_local_product_cashier_uses_production_and_signs_one_cent(gateway, rsa_pair, order, monkeypatch):
+    monkeypatch.setattr(settings, "alipay_local_query_only", True)
+    monkeypatch.setattr(settings, "alipay_notify_url", "")
+    order.kind = "cart"
+    order.channel = "agent"
+    order.amount_fen = 1
+    order.report = {"purchase": {"product_id": "omi-payment-trial"}, "items": [{"title": "欧米支付体验凭证"}]}
+    production = AlipayReportGateway("production")
+    url = urlsplit(production.checkout_url(order))
+    fields = {key: values[0] for key, values in parse_qs(url.query).items()}
+    assert url.hostname == "openapi.alipay.com"
+    assert "return_url" not in fields and "notify_url" not in fields
+    assert json.loads(fields["biz_content"])["total_amount"] == "0.01"
+    assert json.loads(fields["biz_content"])["subject"] == "欧米支付体验凭证"
+    assert fields.pop("sign") == sign(rsa_pair[0], _signing_text(fields))
+
+
+@pytest.mark.asyncio
+async def test_production_blocks_simulated_order_submission_and_payment(monkeypatch):
+    from app.api.checkout import checkout, checkout_preview, checkout_submit
+    from app.framework.tools import ToolContext
+    from app.providers.tools.order import OrderPayTool, OrderSubmitTool
+    from app.services.shop_action_confirmation import offer_order_confirmation
+
+    monkeypatch.setattr(settings, "report_payment_mode", "production")
+    actor = Actor(user_id="buyer", kind="user")
+    for handler in (checkout, checkout_preview, checkout_submit):
+        with pytest.raises(HTTPException, match="409"):
+            await handler(actor=actor)
+    ctx = ToolContext(user_id="buyer")
+    assert not (await OrderSubmitTool().run(ctx, items=[{"product_id": "product"}])).ok
+    assert not (await OrderPayTool().run(ctx, order_id="legacy-order")).ok
+    assert not (await offer_order_confirmation("buyer", "order.pay", "legacy-order")).ok
 
 
 def test_callback_requires_rsa2_and_rejects_tampering(gateway, rsa_pair, order):
