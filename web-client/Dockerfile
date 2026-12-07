@@ -2,8 +2,8 @@
 FROM node:22-alpine AS build
 WORKDIR /app
 
-COPY package.json package-lock.json ./
-RUN npm ci --no-audit --no-fund
+COPY package.json package-lock.json* ./
+RUN npm install --no-audit --no-fund --registry=https://registry.npmmirror.com
 
 COPY . .
 # 同源部署：API_BASE 留空走相对路径，由 nginx 反代 /api 到后端

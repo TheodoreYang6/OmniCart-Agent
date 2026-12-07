@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from app.core.cache import cached, make_key
-from app.core.config import QDRANT_URL, REDIS_CACHE_TTL_SEARCH, USE_QDRANT, V9_CHUNK_COLLECTION_NAME, V9_RERANK_TIMEOUT
+from app.core.config import ENABLE_RERANK, QDRANT_URL, REDIS_CACHE_TTL_SEARCH, USE_QDRANT, V9_CHUNK_COLLECTION_NAME, V9_RERANK_TIMEOUT
 from app.model_gateway.gateway import get_model_gateway
 from app.providers.recall.rerank_fusion import RerankFusion
 from app.repositories.product_repo import get_product_repo
@@ -393,8 +393,10 @@ class ToolChunkRetrieverV9:
         return sorted(candidates, key=lambda item: -item["chunk_aggregate_score"])[:24]
 
     async def _rerank(self, query: str, candidates: list[dict]) -> list[dict]:
-        if len(candidates) < 2:
-            return candidates
+        if not ENABLE_RERANK or len(candidates) < 2:
+            for p in candidates:
+                p.setdefault("relevance_score", p.get("chunk_aggregate_score", 0))
+            return candidates[:12]
         evidence = [
             {
                 "product_id": p["product_id"],

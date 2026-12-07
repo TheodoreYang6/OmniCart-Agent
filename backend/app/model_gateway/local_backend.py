@@ -97,9 +97,15 @@ def _load_emb():
     if _emb_model is None:
         with _emb_lock:  # 双重检查：并发首调只加载一份权重
             if _emb_model is None:
+                import torch
                 from sentence_transformers import SentenceTransformer
 
-                _emb_model = SentenceTransformer(emb_path(), device=_device())
+                dev = _device()
+                kwargs = {"device": dev}
+                if dev == "cpu":
+                    # 无 AVX512-BF16 的纯 CPU 上，bfloat16 软件模拟极慢；float32 可吃满 AVX-512 提速数倍
+                    kwargs["model_kwargs"] = {"dtype": torch.float32}
+                _emb_model = SentenceTransformer(emb_path(), **kwargs)
     return _emb_model
 
 
@@ -134,7 +140,7 @@ def _load_bge():
         tok = AutoTokenizer.from_pretrained(bge_path())
         dtype = torch.float16 if dev in ("mps", "cuda") else torch.float32
         model = (
-            AutoModelForSequenceClassification.from_pretrained(bge_path(), torch_dtype=dtype)
+            AutoModelForSequenceClassification.from_pretrained(bge_path(), dtype=dtype)
             .to(dev)
             .eval()
         )

@@ -2,25 +2,25 @@ services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: omnicart
-      POSTGRES_PASSWORD: omnicart
-      POSTGRES_DB: omnicart
+      POSTGRES_USER: ${POSTGRES_USER:-omnicart}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-omnicart}
+      POSTGRES_DB: ${POSTGRES_DB:-omnicart}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U omnicart"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-omnicart} -d ${POSTGRES_DB:-omnicart}"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
     restart: unless-stopped
 
   qdrant:
     image: qdrant/qdrant:latest
     ports:
-      - "6333:6333"
-      - "6334:6334"
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
     volumes:
       - qdrant_storage:/qdrant/storage
     restart: unless-stopped
@@ -28,14 +28,14 @@ services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     volumes:
       - redis_data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
-      retries: 5
+      retries: 10
     restart: unless-stopped
 
   backend:
@@ -43,26 +43,32 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     ports:
-      - "8006:8006"
+      - "127.0.0.1:8006:8006"
     env_file:
       - .env
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8006/api/health/ready', timeout=5)"]
       interval: 10s
       timeout: 6s
-      retries: 3
+      retries: 10
+      start_period: 60s
     volumes:
       - ./data:/app/data
       - ./ecommerce_agent_dataset:/app/ecommerce_agent_dataset:ro
       - ./backend/data:/app/backend/data
+      - ./models:/app/models:ro
+      - ./secrets:/app/secrets:ro
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      qdrant:
+        condition: service_started
     restart: unless-stopped
 
   # Web 前端：静态资源 + /api、/images 反代到 backend（单栈同源部署）
+  # 宿主机 Nginx 负责 80/443 HTTPS 终止并反代到 127.0.0.1:8080
   web:
     build:
       context: ./web-client
@@ -70,12 +76,12 @@ services:
     environment:
       OMNICART_PROXY_TARGET: ${OMNICART_WEB_PROXY_TARGET:-backend:8006}
     ports:
-      - "${OMNICART_WEB_PORT:-8080}:80"
+      - "127.0.0.1:${OMNICART_WEB_PORT:-8080}:80"
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:80/ || exit 1"]
       interval: 10s
       timeout: 5s
-      retries: 3
+      retries: 5
     depends_on:
       backend:
         condition: service_healthy

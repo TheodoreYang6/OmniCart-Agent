@@ -143,4 +143,5 @@ class LocalModelProvider:
         # 轻量存活性：模型目录存在即视为可用（不加载权重，避免拖慢健康检查）。
         from app.model_gateway import local_backend as lb
 
-        return os.path.isdir(lb.emb_path()) and os.path.isdir(lb.rr_path())
+        rr_ready = os.path.isdir(lb.bge_path()) or os.path.isdir(lb.rr_path())
+        return os.path.isdir(lb.emb_path()) and rr_ready

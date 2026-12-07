@@ -114,5 +114,12 @@ web-client/public/brand/omi-perch-v3*
 # ===== Local AI-agent instructions =====
 claude-auto.bat
 
+# ===== Competition submission materials & local reference docs =====
+docs/submission/
+docs/图.docx
+支付宝比赛/
+支付宝接入指南/
+secrets/
+
 # Project documentation, migrations, tests, lock files, datasets required by the
 # app, and final design assets are intentionally committed for cross-PC development.

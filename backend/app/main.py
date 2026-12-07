@@ -148,17 +148,20 @@ async def on_startup():
             logger.warning(f"Redis init failed: {e} — cache disabled")
 
     # 本地模型后台预热 — 首请求免受权重加载拖累（~11s）；不阻塞服务就绪
-    from app.core.config import USE_LOCAL_MODELS, MOCK_MODE
+    from app.core.config import ENABLE_RERANK, USE_LOCAL_MODELS, MOCK_MODE
     if USE_LOCAL_MODELS and not MOCK_MODE:
         import asyncio
 
         async def _warmup_local_models():
             try:
                 from app.model_gateway import local_backend as lb
-                # 在线程中加载 + 各跑一次 dummy 推理（embed 与 rerank 两个模型都预热）
+                # 在线程中加载 + 跑一次 dummy 推理；仅开启精排时预热 reranker，节省纯 CPU 服务器内存
                 await asyncio.to_thread(lb.embed_texts, ["预热"])
-                await asyncio.to_thread(lb.rerank_logits, "预热", ["预热文档"])
-                logger.info("Local models warmed up (embedding + reranker)")
+                if ENABLE_RERANK:
+                    await asyncio.to_thread(lb.rerank_logits, "预热", ["预热文档"])
+                    logger.info("Local models warmed up (embedding + reranker)")
+                else:
+                    logger.info("Local embedding model warmed up (reranker disabled)")
             except Exception as e:
                 logger.warning(f"Local model warmup skipped: {e}")
 
