@@ -90,14 +90,15 @@ OmniCart-Agent/
 │   ├── public/brand/           # 品牌 3D 素材（omi-perch / omi-hero / omi-poses）
 │   └── scripts/                # 素材加工 Python 脚本（抠图、图标生成）
 ├── android-client/             # Android 客户端（Kotlin + Compose）
-├── alembic/                    # 数据库迁移（versions/ 下按序号命名）
+├── ios-client/                 # iOS 客户端（SwiftUI，iPhone / iPad，iOS 17+）
+├── skills/                     # 外部 Agent Skills（Agent Pay / Skill Pay / 选购报告）
+├── alembic/                    # 数据库迁移（versions/ 下按序号命名，最新 025）
 ├── scripts/                    # 运维与评测脚本（灌数据、评测、治理校验）
 ├── tests/                      # 仓库级测试：unit / integration / eval / manual
 ├── data/                       # 运行期数据（BM25 统计、评测结果、追踪）
 ├── ecommerce_agent_dataset/    # 商品数据集（按中文品类分目录，JSON + 图片）
-├── docs/                       # 架构文档、宪章、ADR、specs、工作日志
-├── submission/                 # 答辩材料
-├── docker-compose.yml          # 四容器编排：postgres / qdrant / redis / backend
+├── docs/                       # 架构文档、PAYATHON 接入指南、specs、归档记录
+├── docker-compose.yml          # 五容器编排：postgres / qdrant / redis / backend / web
 ├── Makefile                    # 常用命令收敛（install/lint/test/run/governance）
 ├── requirements.txt            # 后端 Python 依赖
 ├── pyproject.toml              # 工具配置（ruff / pytest，pythonpath=backend）

@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Product-centric RAG · Controlled Agent Harness · Multimodal Commerce · Web & Android
+  Product-centric RAG · Controlled Agent Harness · Multimodal Commerce · Web · Android · iOS
 </p>
 
 <p align="center">
@@ -24,6 +24,7 @@
   <img src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=111827" alt="React 19" />
   <img src="https://img.shields.io/badge/Android-Jetpack%20Compose-3DDC84?logo=android&logoColor=white" alt="Android Jetpack Compose" />
+  <img src="https://img.shields.io/badge/iOS-SwiftUI%20(17%2B)-000000?logo=apple&logoColor=white" alt="iOS SwiftUI" />
   <img src="https://img.shields.io/badge/RAG-Qdrant-DC244C?logo=qdrant&logoColor=white" alt="Qdrant" />
   <img src="https://img.shields.io/badge/Streaming-SSE-6D5DFB" alt="SSE" />
 </p>
@@ -40,6 +41,8 @@
 ---
 
 > 电商平台擅长返回商品列表，真正困难的却是理解人的模糊需求、核对分散证据、解释取舍，并安全地完成行动。OmniCart 把这条链路做成了一个可运行、可观察、可回退的购物智能体系统。
+>
+> **公网 HTTPS 在线体验**：[https://123.56.248.67](https://123.56.248.67)（Let's Encrypt 权威 CA 证书，支持 Web 浏览与 iOS 客户端直连）
 
 ## 为什么是 OmniCart
 
@@ -70,28 +73,15 @@ flowchart LR
     H --> I[问欧米 · 对比 · 加购 · 下单]
 ```
 
-### 真实双端体验
+### 真实三端体验（Web · Android · iOS）
 
-Web 适合信息密集的比较与连续决策，Android 适合随时发问、语音输入与拍照识别。两端共享 `chat_event_v1`、推荐卡片和交易动作语义，而不是维护两套“看起来相似”的智能逻辑。
+Web 适合信息密集的比较与连续决策，Android 与 iOS 原生客户端适合随时发问、语音输入、拍照/相册识图与移动端快捷结算。三端共享同一套 FastAPI 服务、`chat_event_v1` 流式协议、推荐卡片与交易动作语义，而不是维护多套割裂的智能逻辑。
 
-<p align="center">
-  <img src="docs/submission/项目文档需要用的图/欧米回答展示.png" width="100%" alt="OmniCart Web 端推荐回答与商品卡" />
-</p>
-
-<p align="center"><sub>真实 Web 客户端：回答、适配指数、证据状态与商品卡同源交付。</sub></p>
-
-<details>
-<summary><strong>查看更多：同类横向对比与两阶段下单</strong></summary>
-<br />
-<p align="center">
-  <img src="docs/submission/项目文档需要用的图/同类横向对比展示.png" width="100%" alt="OmniCart 同类横向对比" />
-</p>
-<p align="center"><sub>同类对比围绕价格、核心特点、使用场景和注意点说明取舍。</sub></p>
-<p align="center">
-  <img src="docs/submission/项目文档需要用的图/下单结算展示.png" width="100%" alt="OmniCart 下单结算闭环" />
-</p>
-<p align="center"><sub>订单预览不落库，用户明确确认后才提交交易。</sub></p>
-</details>
+| 客户端 | 目录 | 技术栈 | 核心定位 |
+| --- | --- | --- | --- |
+| **Web 端** | [`web-client/`](web-client) | React 19 · TypeScript · Vite · Zustand | 宽屏/响应式导购、单品档案、横向对比、免费选购报告与对话内支付宝结算 |
+| **Android 端** | [`android-client/`](android-client) | Kotlin · Jetpack Compose · Material 3 · Retrofit | 原生安卓移动导购、语音与识图、商品浏览、购物车与个人中心 |
+| **iOS 端** | [`ios-client/`](ios-client) | SwiftUI · iOS 17+（iPhone & iPad）· Keychain | 原生苹果端流式聊天、拍照/相册上传、录音转写、单品问答、同类对比与对话内支付宝结账（默认连接 `https://123.56.248.67/`） |
 
 ## 六个系统级创新
 
@@ -168,8 +158,9 @@ ToolPolicy → ToolExecutor → ToolResult Reducer → StopPolicy
 ```mermaid
 flowchart TB
     subgraph UX[Experience]
-      WEB[React 19 · TypeScript · Vite]
+      WEB[Web · React 19 · TypeScript]
       APP[Android · Kotlin · Compose]
+      IOS[iOS · SwiftUI · iOS 17+]
     end
 
     subgraph EDGE[FastAPI Service]
@@ -194,7 +185,7 @@ flowchart TB
       MG[Model Gateway\nChat · Vision · ASR · Embed · Rerank]
     end
 
-    WEB & APP --> SSE
+    WEB & APP & IOS --> SSE
     SSE --> ROUTER --> LOOP
     LOOP --> TOOL --> BRIEF --> CTX --> SSE
     EDGE --> IAM
@@ -254,7 +245,7 @@ stage → visual_result → recommendations → focus_analysis / comparison
 - Ruff 与 import-linter 分层约束；
 - 服务启动、健康检查与推荐冒烟测试。
 
-Web 侧提供类型检查、ESLint、Vitest、Playwright 和生产构建门禁；Android 侧以 Debug APK 构建验证为最低交付门槛。
+Web 侧提供类型检查、ESLint、Vitest、Playwright 和生产构建门禁；Android 侧以 Debug APK 构建验证为最低交付门槛；iOS 侧可通过 Swift Package 在 macOS 上执行 `swift build` 与 `swift run OmniCartChecks` 校验共享代码与 API 契约。
 
 ```powershell
 # Backend
@@ -273,6 +264,9 @@ npm run build
 # Android
 Set-Location ..\android-client
 .\gradlew.bat :app:assembleDebug
+
+# iOS (macOS)
+cd ../ios-client && swift build && swift run OmniCartChecks
 ```
 
 ## 快速开始
@@ -283,6 +277,7 @@ Set-Location ..\android-client
 - Node.js 20+（推荐）
 - Docker Desktop（完整数据栈需要）
 - JDK 17 与 Android Studio（仅 Android 开发需要）
+- Xcode 与 iOS 17+ Simulator（仅 iOS 开发需要）
 
 ### 5 分钟零密钥体验
 
@@ -365,6 +360,10 @@ adb reverse tcp:8006 tcp:8006
 
 随后用 Android Studio 打开 [`android-client`](android-client) 并运行 `app`。
 
+### iOS 模拟器与真机联调
+
+用 Xcode 打开 [`ios-client/OmniCart.xcodeproj`](ios-client/OmniCart.xcodeproj)，选择 `OmniCart` scheme 与 iPhone / iPad 模拟器按 `⌘R` 即可运行。新安装默认直连公网 HTTPS 服务 `https://123.56.248.67/`，也可在「我的 → 后端服务」切换至本地开发后端（如 `http://127.0.0.1:8006`）。详见 [`ios-client/README.md`](ios-client/README.md)。
+
 ## 工程地图
 
 ```text
@@ -383,12 +382,14 @@ OmniCart-Agent/
 │   └── models · schemas · repositories · observability
 ├── web-client/                 # React 19 + TypeScript + Vite + Zustand
 ├── android-client/             # Kotlin + Jetpack Compose + Retrofit
-├── ecommerce_agent_dataset/    # 1,000 件商品与 1,088 张图片
-├── alembic/                    # 15 个数据库迁移
+├── ios-client/                 # 原生 SwiftUI 客户端（iPhone / iPad，iOS 17+）
+├── skills/                     # 外部 Agent Skills（Agent Pay / Skill Pay / 选购报告）
+├── ecommerce_agent_dataset/    # 1,001 件商品（含体验凭证）与 1,088+ 张图片
+├── alembic/                    # 25 个数据库迁移（最新 025）
 ├── scripts/                    # 建库、索引、评测、治理与运维
 ├── tests/ + backend/tests/     # 单元、契约、集成、评测与手工测试
 ├── data/rag_eval_runs/         # 可复核的离线评测记录
-└── docs/                       # 架构规格、开发文档与参赛材料
+└── docs/                       # 架构规格、开发文档与支付接入指南
 ```
 
 后端坚持单向依赖：`schemas → framework → providers → orchestration`。`framework/` 不感知商品、购物车等领域概念，业务能力通过显式 `builtin()` 清单装配；import-linter 与治理脚本共同阻止层级腐化和漏注册。
@@ -404,7 +405,9 @@ OmniCart-Agent/
 | `GET /api/products` / `{id}` | 商品浏览与详情 |
 | `POST /api/agent/action` | 受控 Agent 购物动作入口 |
 | `/api/cart` · `/api/checkout` · `/api/orders` | 购物车、两阶段结算与订单生命周期 |
+| `/api/cart-payments` · `/api/report-payments` | 支付宝报价、RSA2 签名收银台、查单/关单、公网异步通知与免费选购报告 |
 | `/api/auth` · `/api/addresses` · `/api/conversations` | 身份、地址与会话能力 |
+| `/api/health` · `/api/health/ready` | 服务存活与数据库/向量库/缓存就绪探针 |
 
 ### 延伸阅读
 
@@ -412,6 +415,8 @@ OmniCart-Agent/
 | --- | --- |
 | [`DEVELOPMENT.md`](DEVELOPMENT.md) | 第一次接手仓库、配置环境与开发流程 |
 | [`MODULES.md`](MODULES.md) | 理解模块职责、依赖边界与改动注意事项 |
+| [`ios-client/README.md`](ios-client/README.md) | iOS 原生 SwiftUI 客户端启动、功能与检查指南 |
+| [`docs/PAYATHON.md`](docs/PAYATHON.md) | 支付宝网站支付、办公端 Agent Pay 与 Skill Pay 接入说明 |
 | [`docs/欧米技术架构总览.md`](docs/欧米技术架构总览.md) | 深入阅读系统架构、运行平面与证据链 |
 | [`docs/specs/omni-harness/spec.md`](docs/specs/omni-harness/spec.md) | 受控 Agent Harness 的设计规格 |
 | [`DEPLOY.md`](DEPLOY.md) | Docker 部署、数据初始化与 Android 构建 |
@@ -419,7 +424,7 @@ OmniCart-Agent/
 
 ## 参与项目
 
-欢迎围绕以下方向发起 Issue 或 Pull Request：商品身份解析、多视角检索、评测集与指标、Agent 工具治理、Web / Android 体验，以及更多可验证的交易能力。
+欢迎围绕以下方向发起 Issue 或 Pull Request：商品身份解析、多视角检索、评测集与指标、Agent 工具治理、Web / Android / iOS 三端体验，以及更多可验证的交易能力。
 
 提交前建议至少完成与你改动对应的测试；如果修改了检索、评分、Prompt 或索引结构，请同时提交可复核的评测对比。新增工具应实现 `ToolSpec` / `ToolResult` 契约、登记进显式注册清单，并为权限和失败路径补充测试。
 

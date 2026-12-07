@@ -22,7 +22,8 @@
 - [10. observability/ 与 eval/ 可观测与评测](#10-observability-与-eval-可观测与评测)
 - [11. web-client/ 前端](#11-web-client-前端)
 - [12. android-client/ 安卓客户端](#12-android-client-安卓客户端)
-- [13. scripts/ 与 alembic/ 脚本与迁移](#13-scripts-与-alembic-脚本与迁移)
+- [13. ios-client/ iOS 原生客户端](#13-ios-client-ios-原生客户端)
+- [14. scripts/ 与 alembic/ 脚本与迁移](#14-scripts-与-alembic-脚本与迁移)
 
 ---
 
@@ -293,7 +294,22 @@ APK 构建与 API 地址修改见 [DEPLOY.md](DEPLOY.md) 第六节。
 
 ---
 
-## 13. scripts/ 与 alembic/ 脚本与迁移
+## 13. ios-client/ iOS 原生客户端
+
+原生 SwiftUI 客户端，支持 iPhone 与 iPad（最低系统版本 iOS 17），与 Web / Android 共用 FastAPI、商品目录与 `chat_event_v1` SSE 协议。
+
+| 目录 / 文件 | 内容 |
+|---|---|
+| `Sources/OmniCartApp/` | SwiftUI 入口与核心视图：`OmniCartApp.swift`、`AppState.swift`、`ChatView.swift`（流式聊天、拍照/相册上传、录音转写、商品卡、单品问答、同类对比与对话内支付宝结账）、`ShopView.swift`、`CartView.swift`、`AccountView.swift`、`Brand/` 视觉资产 |
+| `Sources/OmniCartCore/` | 共享网络与契约层：`OmniCartAPI.swift`（默认连接公网 `https://123.56.248.67/`，支持在「我的 → 后端服务」切换地址）、`EventStream.swift`（SSE 解析）、`Models.swift` |
+| `Checks/OmniCartChecks.swift` | macOS Swift Package 校验入口（`swift build && swift run OmniCartChecks`） |
+| `OmniCart.xcodeproj/` & `Package.swift` | Xcode iOS 工程与共享 Swift Package 定义 |
+
+- **改动注意**：登录令牌保存在系统 Keychain 且按服务地址隔离；正式支付宝收银台在外部浏览器打开、切回应用时自动查单。完整启动与真机调试指引见 [ios-client/README.md](ios-client/README.md)。
+
+---
+
+## 14. scripts/ 与 alembic/ 脚本与迁移
 
 **数据初始化**：`seed_postgresql.py` `seed_qdrant.py` `index_products.py` `index_product_chunks.py` `reindex_all.py` `clean_db.py`
 
