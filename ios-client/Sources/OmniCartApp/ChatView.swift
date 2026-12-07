@@ -16,6 +16,8 @@ struct ChatView: View {
     @State private var attachment: Data?
     @State private var photo: PhotosPickerItem?
     @State private var preparingPhoto = false
+    @State private var showImageSource = false
+    @State private var showPhotoLibrary = false
     @State private var history = false
     @State private var voice = false
     @State private var address = false
@@ -26,52 +28,68 @@ struct ChatView: View {
     #endif
     @FocusState private var focused: Bool
 
+    private let suggestions = [
+        "推荐一款 2000 元内的降噪蓝牙耳机",
+        "适合敏感肌的平价保湿面霜",
+        "帮我挑一双适合跑步的运动鞋",
+        "有没有适合送礼的高性价比零食"
+    ]
+
     var body: some View {
         NavigationStack {
-            ScrollViewReader { scroll in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 18) {
-                        if state.messages.isEmpty { welcome }
-                        ForEach(state.messages) { bubble($0) }
-                        if state.requestInProgress {
-                            Label(state.stage, systemImage: "ellipsis.bubble")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .accessibilityIdentifier("chat-stage")
-                        }
-                        if let turn = state.failedTurn {
-                            Button("重试这条消息", systemImage: "arrow.clockwise") {
-                                state.send(turn, retry: true)
+            GeometryReader { geometry in
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        if state.messages.isEmpty {
+                            welcome
+                                .frame(minHeight: max(0, geometry.size.height - 32))
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 16)
+                        } else {
+                            LazyVStack(alignment: .leading, spacing: 17) {
+                                ForEach(state.messages) { bubble($0) }
+                                if state.requestInProgress {
+                                    HStack(spacing: 9) {
+                                        OmiBrandImage().frame(width: 25, height: 25).clipShape(Circle())
+                                        ProgressView().controlSize(.small)
+                                        Text(state.stage).font(.footnote).foregroundStyle(Theme.muted)
+                                    }
+                                    .accessibilityIdentifier("chat-stage")
+                                }
+                                if let failure = state.chatFailure { failureCard(failure) }
+                                Color.clear.frame(height: 1).id("bottom")
                             }
-                            .buttonStyle(.bordered)
+                            .padding(16)
                         }
-                        Color.clear.frame(height: 1).id("bottom")
                     }
-                    .padding()
-                    .frame(maxWidth: 740)
-                    .frame(maxWidth: .infinity)
+                    .defaultScrollAnchor(.bottom)
+                    .scrollDismissesKeyboard(.interactively)
+                    .onChange(of: state.messages.count) { _, _ in
+                        withAnimation(.easeOut(duration: 0.2)) { scroll.scrollTo("bottom") }
+                    }
+                    .onChange(of: state.requestInProgress) { _, running in
+                        if !running { scroll.scrollTo("bottom") }
+                    }
                 }
-                .defaultScrollAnchor(.bottom)
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: state.messages.count) { _, _ in
-                    withAnimation(.easeOut(duration: 0.2)) { scroll.scrollTo("bottom") }
-                }
-                .onChange(of: state.requestInProgress) { _, running in
-                    if !running { scroll.scrollTo("bottom") }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) { composer }
             }
-            .navigationTitle("欧米导购")
-            .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("新对话", systemImage: "square.and.pencil") { state.resetChat() }
-                        Button("对话历史", systemImage: "clock.arrow.circlepath") { history = true }
-                            .disabled(state.user == nil)
-                    } label: {
-                        Image(systemName: "ellipsis.circle").accessibilityLabel("对话选项")
-                    }
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+            .safeAreaInset(edge: .top, spacing: 0) { header }
+            .safeAreaInset(edge: .bottom, spacing: 0) { composer }
+            .background { Theme.pageGradient }
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #else
+            .navigationTitle("欧米 · 购物智能体")
+            #endif
+            .photosPicker(isPresented: $showPhotoLibrary, selection: $photo, matching: .images)
+            .confirmationDialog("上传商品照片", isPresented: $showImageSource, titleVisibility: .visible) {
+                Button("从相册选取") { showPhotoLibrary = true }
+                #if os(iOS)
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("拍摄商品照片") { showCamera = true }
                 }
+                #endif
             }
             .sheet(isPresented: $history) { HistoryView() }
             .sheet(isPresented: $voice) { VoiceView { draft = $0 } }
@@ -94,34 +112,140 @@ struct ChatView: View {
         }
     }
 
+    private var header: some View {
+        HStack(spacing: 10) {
+            OmiBrandImage()
+                .frame(width: 42, height: 42)
+                .clipShape(RoundedRectangle(cornerRadius: 13))
+                .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Theme.accent.opacity(0.22)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text("欧米 · 购物智能体").font(.subheadline.bold()).foregroundStyle(Theme.ink)
+                Text("陪你聊着买 · 探索未来购物新范式")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.muted)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            Button { state.resetChat() } label: {
+                Image(systemName: "plus").frame(width: 41, height: 44)
+            }
+            .accessibilityLabel("新对话")
+            Button {
+                if state.user != nil { history = true } else { state.tab = .account }
+            } label: {
+                Image(systemName: "clock.arrow.circlepath").frame(width: 41, height: 44)
+            }
+            .accessibilityLabel("对话历史")
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Theme.muted)
+        .padding(.horizontal, 15)
+        .padding(.vertical, 5)
+        .background(Theme.surface)
+        .overlay(alignment: .bottom) { Rectangle().fill(Theme.line).frame(height: 1).accessibilityHidden(true) }
+    }
+
     private var welcome: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Image(systemName: "sparkle.magnifyingglass")
-                .font(.system(size: 36, weight: .medium))
-                .foregroundStyle(Theme.accent)
-                .accessibilityHidden(true)
-            Text("今天想挑什么？").font(.largeTitle.bold())
-            Text("说说你的预算和用途，也可以发一张商品照片。").foregroundStyle(.secondary)
-            ForEach(["想买 300 元以内的无线耳机，通勤用", "推荐适合上班带的保温杯", "帮我看看适合敏感肌的面霜"], id: \.self) { sample in
-                Button {
-                    send(sample)
-                } label: {
-                    HStack {
-                        Text(sample).multilineTextAlignment(.leading)
-                        Spacer()
-                        Image(systemName: "arrow.up.left").font(.caption)
-                    }
+        VStack(spacing: 12) {
+            OmiBrandImage(hero: true)
+                .frame(width: 170, height: 148)
+                .background {
+                    Circle()
+                        .fill(Theme.accent.opacity(0.20))
+                        .frame(width: 120)
+                        .blur(radius: 34)
                 }
-                .buttonStyle(.bordered)
+            VStack(spacing: 4) {
+                Text("嗨，我是\(Text("欧米").foregroundStyle(Theme.accent))")
+                    .font(.title2.bold())
+                    .foregroundStyle(Theme.ink)
+                    .accessibilityAddTraits(.isHeader)
+                Text("你的专属购物小助手")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Theme.accent)
+            }
+
+            HStack(spacing: 8) {
+                welcomeAction("文字对话", symbol: "bubble.left") { focused = true }
+                welcomeAction("语音输入", symbol: "mic") { voice = true }
+                welcomeAction("拍图识物", symbol: "photo.badge.plus") { showImageSource = true }
+            }
+
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 8)], spacing: 8) {
+                ForEach(suggestions, id: \.self) { sample in
+                    Button {
+                        send(sample)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "sparkles").font(.caption).foregroundStyle(Theme.accent)
+                            Text(sample)
+                                .font(.caption)
+                                .foregroundStyle(Theme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 9)
+                        .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 13))
+                        .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(Theme.line))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(state.requestInProgress || preparingPhoto)
+                }
             }
         }
-        .padding(22)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity)
+    }
+
+    private func welcomeAction(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 6) {
+                Image(systemName: symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Theme.accent, in: RoundedRectangle(cornerRadius: 10))
+                Text(title).font(.caption.weight(.semibold)).foregroundStyle(Theme.ink)
+            }
+            .frame(maxWidth: .infinity, minHeight: 69)
+            .padding(.horizontal, 3)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 15))
+            .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(Theme.line))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func failureCard(_ failure: AppState.ChatFailure) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label("本轮对话未完成", systemImage: "exclamationmark.circle")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.ink)
+            Text(failure.detail).font(.footnote).foregroundStyle(Theme.muted)
+            HStack {
+                Button("重试这条消息", systemImage: "arrow.clockwise") { state.retryChat() }
+                    .disabled(state.failedTurn == nil || state.requestInProgress)
+                if failure.canCheckServer {
+                    Button("检查服务地址") { state.tab = .account }
+                }
+            }
+            .buttonStyle(.bordered)
+            .font(.footnote)
+        }
+        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(Theme.line))
     }
 
     private func bubble(_ message: AppState.Message) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: message.isUser ? .trailing : .leading, spacing: 9) {
+            if !message.isUser && !message.text.isEmpty {
+                HStack(spacing: 6) {
+                    OmiBrandImage().frame(width: 25, height: 25).clipShape(Circle())
+                    Text("欧米").font(.caption.weight(.semibold)).foregroundStyle(Theme.muted)
+                }
+            }
             if let image = message.image, !image.isEmpty {
                 ProductImage(url: state.api.assetURL(image))
                     .frame(width: 156, height: 120)
@@ -131,9 +255,12 @@ struct ChatView: View {
                 let markdown = try? AttributedString(markdown: message.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
                 Text(message.isUser ? AttributedString(message.text) : markdown ?? AttributedString(message.text))
                     .textSelection(.enabled)
-                    .padding(12)
-                    .background(message.isUser ? Theme.accent.opacity(0.13) : Color.secondary.opacity(0.08),
-                                in: RoundedRectangle(cornerRadius: 16))
+                    .foregroundStyle(Theme.ink)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .background(message.isUser ? Theme.softBlue : Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(message.isUser ? .clear : Theme.line))
+                    .padding(message.isUser ? .leading : .trailing, 22)
             }
             if !message.products.isEmpty {
                 ScrollView(.horizontal) {
@@ -222,46 +349,56 @@ struct ChatView: View {
                 }
                 .font(.footnote)
             }
-            HStack(alignment: .center, spacing: 12) {
-                PhotosPicker(selection: $photo, matching: .images) {
-                    Image(systemName: "photo").font(.title3).accessibilityLabel("从相册选择图片")
+            HStack(alignment: .center, spacing: 3) {
+                Button { showImageSource = true } label: {
+                    Image(systemName: "photo.badge.plus").font(.title3).frame(width: 38, height: 44)
+                        .accessibilityLabel("相册或拍照")
                 }
                 .disabled(state.requestInProgress)
-                #if os(iOS)
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    Button { showCamera = true } label: {
-                        Image(systemName: "camera").font(.title3).accessibilityLabel("拍摄商品照片")
-                    }
-                    .disabled(state.requestInProgress)
-                }
-                #endif
                 Button { voice = true } label: {
-                    Image(systemName: "mic").font(.title3).accessibilityLabel("语音输入")
+                    Image(systemName: "mic").font(.title3).frame(width: 34, height: 44)
+                        .accessibilityLabel("语音输入")
                 }
                 .disabled(state.requestInProgress)
-                TextField("问欧米", text: $draft, axis: .vertical)
+                TextField("和欧米说说你想买点什么～", text: $draft, axis: .vertical)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.ink)
                     .lineLimit(1...4)
-                    .padding(9)
-                    .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 12))
+                    .padding(.vertical, 8)
                     .focused($focused)
                     .accessibilityIdentifier("chat-input")
                 if state.requestInProgress {
                     Button { state.stopChat() } label: {
-                        Image(systemName: "stop.circle.fill").font(.title).accessibilityLabel("停止生成")
+                        Image(systemName: "stop.fill").font(.caption.bold())
+                            .frame(width: 36, height: 36)
+                            .foregroundStyle(.white)
+                            .background(Theme.accent, in: Circle())
+                            .accessibilityLabel("停止生成")
                     }
                 } else {
+                    let canSend = !preparingPhoto && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || attachment != nil)
                     Button { send(draft) } label: {
-                        Image(systemName: "arrow.up.circle.fill").font(.title).accessibilityLabel("发送消息")
+                        Image(systemName: "arrow.up").font(.subheadline.bold())
+                            .frame(width: 36, height: 36)
+                            .foregroundStyle(canSend ? .white : Theme.muted)
+                            .background(canSend ? Theme.accent : Theme.line, in: Circle())
+                            .accessibilityLabel("发送消息")
                     }
-                    .disabled(preparingPhoto || (draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachment == nil))
+                    .disabled(!canSend)
                 }
             }
             .buttonStyle(.plain)
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(Theme.muted)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 19))
+            .overlay(RoundedRectangle(cornerRadius: 19).strokeBorder(Theme.line))
         }
-        .padding(.horizontal)
-        .padding(.vertical, 10)
-        .background(.regularMaterial)
+        .padding(.horizontal, 13)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 680)
+        .frame(maxWidth: .infinity)
+        .background(Theme.page.opacity(0.96))
     }
 
     private func send(_ input: String) {

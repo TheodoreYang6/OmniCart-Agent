@@ -37,7 +37,8 @@ struct CatalogView: View {
                 }
             }
             .padding(.horizontal)
-            .navigationTitle("逛商城")
+            .background { Theme.pageGradient }
+            .navigationTitle("商品")
             .navigationDestination(for: String.self) { ProductDetailView(productID: $0) }
             .searchable(text: $query, prompt: "搜索商品、品牌或品类")
             .refreshable { await load(reset: true) }
@@ -88,7 +89,7 @@ struct ProductTile: View {
             }
             Text(product.title).font(.subheadline.weight(.semibold)).lineLimit(2, reservesSpace: true)
             if let price = product.price {
-                Text(Theme.price(price)).font(.subheadline.bold()).foregroundStyle(Theme.accent).monospacedDigit()
+                Text(Theme.price(price)).font(.subheadline.bold()).foregroundStyle(Theme.priceColor).monospacedDigit()
             }
             if let reason = product.recommendationReason, !reason.isEmpty {
                 Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2)
@@ -96,7 +97,8 @@ struct ProductTile: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(9)
-        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 16))
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line))
         .accessibilityElement(children: .combine)
     }
 }
@@ -124,7 +126,7 @@ struct ProductDetailView: View {
                         Text(product.title).font(.title2.bold())
                         let chosenPrice = product.skus?.first { $0.id == sku }?.price
                         if let price = (chosenPrice ?? 0) > 0 ? chosenPrice : product.price {
-                            Text(Theme.price(price)).font(.title3.bold()).foregroundStyle(Theme.accent)
+                            Text(Theme.price(price)).font(.title3.bold()).foregroundStyle(Theme.priceColor)
                         }
                         if let skus = product.skus, !skus.isEmpty {
                             Picker("规格", selection: $sku) {

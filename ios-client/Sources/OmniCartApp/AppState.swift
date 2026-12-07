@@ -29,6 +29,11 @@ final class AppState {
         var selectionOption: String?
     }
 
+    struct ChatFailure {
+        let detail: String
+        let canCheckServer: Bool
+    }
+
     struct PaymentLink: Identifiable {
         let id: String
     }
@@ -44,6 +49,8 @@ final class AppState {
     var stage = ""
     var requestInProgress = false
     var failedTurn: Turn?
+    var chatFailure: ChatFailure?
+    private var failedImageData: Data?
     var profileLoading = false
     private var sessionID = UUID().uuidString
     private var conversationID: String?
@@ -177,6 +184,8 @@ final class AppState {
         messages = []
         selectedSKUs = [:]
         failedTurn = nil
+        chatFailure = nil
+        failedImageData = nil
         conversationID = nil
         sessionID = UUID().uuidString
     }
@@ -201,6 +210,8 @@ final class AppState {
     func send(_ turn: Turn, imageData: Data? = nil, retry: Bool = false) {
         guard !requestInProgress else { return }
         failedTurn = nil
+        chatFailure = nil
+        failedImageData = nil
         stage = imageData == nil ? "正在连接欧米" : "正在上传图片"
         requestInProgress = true
         let userMessage = Message(id: turn.id.uuidString, isUser: true, text: turn.text, image: turn.image)
@@ -266,11 +277,26 @@ final class AppState {
                     if !(error is URLError) { present(error) }
                     return
                 }
-                if imageData == nil || requestTurn.image != nil { failedTurn = requestTurn }
+                failedTurn = requestTurn
+                failedImageData = requestTurn.image == nil ? imageData : nil
+                chatFailure = describeChatFailure(error)
                 messages.removeAll { $0.id == replyID && $0.text.isEmpty }
-                present(error)
             }
         }
+    }
+
+    func retryChat() {
+        guard let failedTurn else { return }
+        send(failedTurn, imageData: failedImageData, retry: true)
+    }
+
+    private func describeChatFailure(_ error: Error) -> ChatFailure {
+        if let networkError = error as? URLError,
+           [.cannotConnectToHost, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet,
+            .networkConnectionLost, .timedOut].contains(networkError.code) {
+            return ChatFailure(detail: "连接不到欧米服务。请确认手机和 Mac 在同一 Wi‑Fi，并检查「我的」中的后端服务地址。", canCheckServer: true)
+        }
+        return ChatFailure(detail: error.localizedDescription, canCheckServer: false)
     }
 
     func stopChat() {

@@ -100,6 +100,16 @@
 			path = Info.plist;
 			sourceTree = "<group>";
 		};
+		04CB481B6AA2482000000014 /* Brand */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder;
+			path = Sources/OmniCartApp/Brand;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000015 /* Brand in Resources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA2482000000014 /* Brand */;
+		};
 		04CB481B6AA2482000000012 /* Assets.xcassets */ = {
 			isa = PBXFileReference;
 			lastKnownFileType = folder.assetcatalog;
@@ -124,6 +134,7 @@
 				04CB481B6AA2482000000005 /* OmniCartApp */,
 				04CB481B6AA2482000000011 /* Info.plist */,
 				04CB481B6AA2482000000012 /* Assets.xcassets */,
+				04CB481B6AA2482000000014 /* Brand */,
 				04CB481B6AA2482000000006 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -189,6 +200,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				04CB481B6AA2482000000013 /* Assets.xcassets in Resources */,
+				04CB481B6AA2482000000015 /* Brand in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -83,7 +83,7 @@ struct CartView: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(item.title).font(.subheadline.weight(.semibold))
                 if let sku = item.skuLabel, !sku.isEmpty { Text(sku).font(.caption).foregroundStyle(.secondary) }
-                Text(Theme.price(item.price)).font(.subheadline.bold()).foregroundStyle(Theme.accent)
+                Text(Theme.price(item.price)).font(.subheadline.bold()).foregroundStyle(Theme.priceColor)
                 HStack {
                     Button("减一件", systemImage: "minus.circle") { update(item, quantity: item.quantity - 1) }
                         .disabled(item.quantity <= 1)

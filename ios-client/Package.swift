@@ -7,7 +7,7 @@ let package = Package(
     products: [.executable(name: "OmniCartApp", targets: ["OmniCartApp"])],
     targets: [
         .target(name: "OmniCartCore"),
-        .executableTarget(name: "OmniCartApp", dependencies: ["OmniCartCore"]),
+        .executableTarget(name: "OmniCartApp", dependencies: ["OmniCartCore"], resources: [.copy("Brand")]),
         .executableTarget(name: "OmniCartChecks", dependencies: ["OmniCartCore"], path: "Checks")
     ]
 )
