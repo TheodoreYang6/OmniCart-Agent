@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  Product-centric RAG · Controlled Agent Harness · Multimodal Commerce · Web, Android & iOS
+  Product-centric RAG · Controlled Agent Harness · Multimodal Commerce · Web & Android
 </p>
 
 <p align="center">
@@ -70,9 +70,9 @@ flowchart LR
     H --> I[问欧米 · 对比 · 加购 · 下单]
 ```
 
-### Web、Android 和 iOS
+### 真实双端体验
 
-Web 提供完整的商品比较与交易界面。Android 和 iOS 提供移动导购、语音输入和图片识别。三端共用后端的 `chat_event_v1` 对话协议与商品接口。iOS 的启动和联调见 [iOS 开发指南](ios-client/README.md)。
+Web 适合信息密集的比较与连续决策，Android 适合随时发问、语音输入与拍照识别。两端共享 `chat_event_v1`、推荐卡片和交易动作语义，而不是维护两套“看起来相似”的智能逻辑。
 
 <p align="center">
   <img src="docs/submission/项目文档需要用的图/欧米回答展示.png" width="100%" alt="OmniCart Web 端推荐回答与商品卡" />
@@ -170,7 +170,6 @@ flowchart TB
     subgraph UX[Experience]
       WEB[React 19 · TypeScript · Vite]
       APP[Android · Kotlin · Compose]
-      IOS[iOS · SwiftUI]
     end
 
     subgraph EDGE[FastAPI Service]
@@ -195,7 +194,7 @@ flowchart TB
       MG[Model Gateway\nChat · Vision · ASR · Embed · Rerank]
     end
 
-    WEB & APP & IOS --> SSE
+    WEB & APP --> SSE
     SSE --> ROUTER --> LOOP
     LOOP --> TOOL --> BRIEF --> CTX --> SSE
     EDGE --> IAM
@@ -283,8 +282,7 @@ Set-Location ..\android-client
 - Python 3.11+
 - Node.js 20+（推荐）
 - Docker Desktop（完整数据栈需要）
-- JDK 17 与 Android Studio（Android 开发）
-- Xcode 与 iOS Simulator 运行时（iOS 开发）
+- JDK 17 与 Android Studio（仅 Android 开发需要）
 
 ### 5 分钟零密钥体验
 
@@ -367,10 +365,6 @@ adb reverse tcp:8006 tcp:8006
 
 随后用 Android Studio 打开 [`android-client`](android-client) 并运行 `app`。
 
-### iOS 模拟器联调
-
-启动后端后，用 Xcode 打开 [`ios-client/OmniCart.xcodeproj`](ios-client/OmniCart.xcodeproj)，选择 `OmniCart` scheme 和 iPhone 模拟器。默认使用本机 `8006` 端口。真机和独立联调见 [iOS 开发指南](ios-client/README.md)。
-
 ## 工程地图
 
 ```text
@@ -389,7 +383,6 @@ OmniCart-Agent/
 │   └── models · schemas · repositories · observability
 ├── web-client/                 # React 19 + TypeScript + Vite + Zustand
 ├── android-client/             # Kotlin + Jetpack Compose + Retrofit
-├── ios-client/                 # SwiftUI + URLSession
 ├── ecommerce_agent_dataset/    # 1,000 件商品与 1,088 张图片
 ├── alembic/                    # 15 个数据库迁移
 ├── scripts/                    # 建库、索引、评测、治理与运维
@@ -426,7 +419,7 @@ OmniCart-Agent/
 
 ## 参与项目
 
-欢迎围绕以下方向发起 Issue 或 Pull Request：商品身份解析、多视角检索、评测集与指标、Agent 工具治理、Web / Android / iOS 体验，以及更多可验证的交易能力。
+欢迎围绕以下方向发起 Issue 或 Pull Request：商品身份解析、多视角检索、评测集与指标、Agent 工具治理、Web / Android 体验，以及更多可验证的交易能力。
 
 提交前建议至少完成与你改动对应的测试；如果修改了检索、评分、Prompt 或索引结构，请同时提交可复核的评测对比。新增工具应实现 `ToolSpec` / `ToolResult` 契约、登记进显式注册清单，并为权限和失败路径补充测试。
 
