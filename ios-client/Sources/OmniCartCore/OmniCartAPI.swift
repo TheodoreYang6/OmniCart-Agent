@@ -88,25 +88,8 @@ public struct OmniCartAPI {
     }
 
     public func stream(_ body: [String: Any], onEvent: (ChatEvent) -> Void) async throws {
-        var request = try makeRequest(["api", "recommend", "stream"], method: "POST", body: body)
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
-        let (bytes, response) = try await session.bytes(for: request)
-        if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
-            var data = Data()
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count >= 8192 { break }
-            }
-            try validate(response, data: data)
-        }
-        guard let response = response as? HTTPURLResponse, response.mimeType == "text/event-stream" else {
-            throw APIError.server("服务未返回对话事件流。")
-        }
-
-        var parser = EventStream()
         var hasResult = false
-        var finished = false
-        func dispatch(_ frame: EventStream.Frame) throws {
+        try await readEvents(["api", "recommend", "stream"], body: body) { frame in
             let data = Data(frame.data.utf8)
             switch frame.name {
             case "stage":
@@ -118,15 +101,59 @@ public struct OmniCartAPI {
             case "result":
                 onEvent(.result(try Self.decode(ChatResult.self, data)))
                 hasResult = true
-            case "error":
-                throw APIError.server((try? Self.decode(TextPayload.self, data))?.message ?? "对话服务异常。")
-            case "done":
-                if (try? Self.decode(TextPayload.self, data))?.finishReason == "error" {
-                    throw APIError.server("对话服务异常。")
-                }
-                finished = true
             default: break
             }
+        }
+        guard hasResult else { throw APIError.incompleteStream }
+    }
+
+    public func streamProductSummary(_ productID: String, query: String, onText: (String) -> Void) async throws {
+        var hasText = false
+        try await readEvents(["api", "products", productID, "ai-summary"], body: ["query": query]) { frame in
+            if let text = (try? Self.decode(TextPayload.self, Data(frame.data.utf8)))?.text, !text.isEmpty {
+                hasText = true
+                onText(text)
+            }
+        }
+        guard hasText else { throw APIError.server("暂时无法生成商品摘要。") }
+    }
+
+    public static func alipayCheckoutURL(_ url: URL?) -> URL? {
+        guard let url, let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.scheme == "https", parts.port == nil || parts.port == 443,
+              parts.user == nil, parts.password == nil, parts.percentEncodedPath == "/gateway.do",
+              ["openapi.alipay.com", "openapi-sandbox.dl.alipaydev.com"].contains(parts.host?.lowercased() ?? "") else { return nil }
+        return url
+    }
+
+    private func readEvents(_ path: [String], body: [String: Any], onFrame: (EventStream.Frame) throws -> Void) async throws {
+        var request = try makeRequest(path, method: "POST", body: body)
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        let (bytes, response) = try await session.bytes(for: request)
+        if let response = response as? HTTPURLResponse, !(200..<300).contains(response.statusCode) {
+            var data = Data()
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count >= 8192 { break }
+            }
+            try validate(response, data: data)
+        }
+        guard let response = response as? HTTPURLResponse, response.mimeType == "text/event-stream" else {
+            throw APIError.server("服务未返回事件流。")
+        }
+
+        var parser = EventStream()
+        var finished = false
+        func dispatch(_ frame: EventStream.Frame) throws {
+            if frame.name == "error" || frame.name == "done" {
+                let payload = try? Self.decode(TextPayload.self, Data(frame.data.utf8))
+                if frame.name == "error" || payload?.finishReason == "error" {
+                    throw APIError.server(payload?.message ?? "请求未完成，请重试。")
+                }
+                finished = true
+                return
+            }
+            try onFrame(frame)
         }
 
         // Read byte-delimited lines so blank lines remain SSE frame boundaries.
@@ -146,7 +173,6 @@ public struct OmniCartAPI {
             if let frame = parser.finish() { try dispatch(frame) }
         }
         try Task.checkCancellation()
-        guard hasResult else { throw APIError.incompleteStream }
     }
 
     private func makeRequest(

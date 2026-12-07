@@ -129,6 +129,7 @@ struct ProductDetailView: View {
     @State private var failure: String?
     @State private var adding = false
     let productID: String
+    var summaryQuery = ""
 
     var body: some View {
         Group {
@@ -162,6 +163,7 @@ struct ProductDetailView: View {
                         }
                         .buttonStyle(.bordered)
                         .disabled(state.requestInProgress)
+                        ProductSummary(productID: product.id, query: summaryQuery)
                         if let description = product.marketingDescription, !description.isEmpty {
                             Divider()
                             Text("商品介绍").font(.headline)
@@ -226,6 +228,49 @@ struct ProductDetailView: View {
             sku = response.skus?.count == 1 ? response.skus?.first?.id : nil
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
+        }
+    }
+}
+
+private struct ProductSummary: View {
+    @Environment(AppState.self) private var state
+    @State private var text = ""
+    @State private var failure: String?
+    @State private var retry = 0
+    let productID: String
+    let query: String
+
+    private struct Request: Equatable {
+        let server: URL
+        let productID: String
+        let query: String
+        let retry: Int
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("欧米 AI 摘要", systemImage: "sparkles").font(.headline)
+            if !text.isEmpty { Text(text).textSelection(.enabled) }
+            if let failure {
+                Text(failure).font(.footnote).foregroundStyle(.secondary)
+                Button("重新生成") { retry += 1 }.buttonStyle(.bordered)
+            } else if text.isEmpty {
+                ProgressView("正在生成摘要")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.softBlue, in: RoundedRectangle(cornerRadius: 14))
+        .task(id: Request(server: state.baseURL, productID: productID, query: query, retry: retry)) {
+            text = ""
+            failure = nil
+            do {
+                try await state.api.streamProductSummary(productID, query: query) { chunk in
+                    if !Task.isCancelled { text += chunk }
+                }
+            } catch {
+                if !Task.isCancelled { failure = error.localizedDescription }
+            }
         }
     }
 }

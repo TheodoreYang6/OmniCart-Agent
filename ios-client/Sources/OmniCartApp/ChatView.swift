@@ -12,6 +12,7 @@ import OmniCartCore
 
 struct ChatView: View {
     @Environment(AppState.self) private var state
+    @Environment(\.openURL) private var openURL
     @State private var draft = ""
     @State private var attachment: Data?
     @State private var photo: PhotosPickerItem?
@@ -21,6 +22,9 @@ struct ChatView: View {
     @State private var history = false
     @State private var voice = false
     @State private var address = false
+    @State private var orders = false
+    @State private var pendingConfirmations: Set<String> = []
+    @State private var updatingCart = false
     @State private var selectedProduct: ProductDestination?
     @State private var speechTask: Task<Void, Never>?
     @State private var speechPlayer: AVAudioPlayer?
@@ -30,7 +34,7 @@ struct ChatView: View {
     #endif
     @FocusState private var focused: Bool
 
-    private struct ProductDestination: Identifiable { let id: String }
+    private struct ProductDestination: Identifiable { let id: String; var query = "" }
 
     private let suggestions = [
         "推荐一款 2000 元内的降噪蓝牙耳机",
@@ -95,8 +99,9 @@ struct ChatView: View {
             .sheet(isPresented: $history) { HistoryView() }
             .sheet(isPresented: $voice) { VoiceView { draft = $0 } }
             .sheet(isPresented: $address) { NavigationStack { AddressesView() } }
+            .sheet(isPresented: $orders) { NavigationStack { OrdersView() } }
             .sheet(item: $selectedProduct) { product in
-                NavigationStack { ProductDetailView(productID: product.id) }
+                NavigationStack { ProductDetailView(productID: product.id, summaryQuery: product.query) }
             }
             .onChange(of: state.baseURL) { _, _ in draft = ""; attachment = nil; photo = nil; stopSpeech() }
             .onChange(of: state.messages.isEmpty) { _, empty in if empty { stopSpeech() } }
@@ -308,7 +313,8 @@ struct ChatView: View {
                 .disabled(state.requestInProgress)
             } else if !message.products.isEmpty {
                 ChatProductResults(products: message.products, decisions: message.decisions) { product in
-                    selectedProduct = ProductDestination(id: product.id)
+                    let previous = state.messages.prefix(while: { $0.id != message.id })
+                    selectedProduct = ProductDestination(id: product.id, query: previous.last(where: \.isUser)?.text ?? "")
                 }
             }
             ForEach(message.clarification.indices, id: \.self) { index in
@@ -319,7 +325,8 @@ struct ChatView: View {
                 }
             }
             ForEach(Array(message.actions.enumerated()), id: \.offset) { _, action in
-                if action.type != "sku_selection", action.paymentOrder != message.card?.payload.orderId || action.paymentOrder == nil {
+                if !(action.type == "sku_selection" && message.card?.kind == "sku_picker"),
+                   !(action.type == "cart_payment_review" && message.card?.kind == "product_payment" && action.paymentOrder == message.card?.payload.orderId) {
                     actionButton(action)
                 }
             }
@@ -420,32 +427,79 @@ struct ChatView: View {
             }
             .padding(12)
             .background(Theme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
-        } else if let id = card.payload.orderId {
-            Button {
-                state.openPayment(id)
-            } label: {
-                Label(card.payload.amountFen.map { "核对订单 · \(Theme.price(Double($0) / 100))" } ?? "核对订单",
-                      systemImage: "creditcard")
-            }
-            .buttonStyle(.bordered)
+        } else {
+            ChatCheckoutCard(card: card, showOrders: { orders = true })
         }
     }
 
     @ViewBuilder private func actionButton(_ action: ChatAction) -> some View {
         if let label = action.label {
-            if let id = action.paymentOrder {
+            if action.type == "confirm_shop_action", let confirmation = action.confirmation {
+                Button(label) { confirm(confirmation) }.buttonStyle(.borderedProminent)
+                    .disabled(pendingConfirmations.contains(confirmation))
+            } else if action.type == "cart_payment_handoff" {
+                Button(label) {
+                    if let url = OmniCartAPI.alipayCheckoutURL(action.checkoutUrl) { openURL(url) }
+                    else { state.notice = "支付链接无效，请从购物车重试。" }
+                }.buttonStyle(.bordered)
+            } else if action.type == "payment_status_option", let id = action.orderId {
+                Button(label) { state.send(.init(text: label, paymentOrderID: id)) }
+                    .buttonStyle(.bordered).disabled(state.requestInProgress)
+            } else if action.type == "sku_selection", let id = action.selectionId, let option = action.selectionOption {
+                Button(label) { state.send(.init(text: label, selectionID: id, selectionOption: option)) }
+                    .buttonStyle(.bordered).disabled(state.requestInProgress)
+            } else if let id = action.paymentOrder {
                 Button(label) { state.openPayment(id) }.buttonStyle(.bordered)
             } else if action.type == "login" || action.route == "login" {
                 Button(label) { state.tab = .account }.buttonStyle(.bordered)
-            } else if action.type == "address_form" || action.route == "addresses" {
+            } else if action.type == "address_form" || ["address", "/address", "addresses"].contains(action.route ?? "") {
                 Button(label) { address = true }.buttonStyle(.bordered)
+            } else if ["orders", "/orders"].contains(action.route ?? "") {
+                Button(label) { orders = true }.buttonStyle(.bordered)
             } else if action.route == "reports" || action.route == "/reports" {
                 Button(label) { state.tab = .reports }.buttonStyle(.bordered)
             } else if action.route == "cart" || action.route == "/cart" {
                 Button(label) { state.tab = .cart }.buttonStyle(.bordered)
-            } else if action.type == "quick_reply", action.route == nil {
+            } else if action.type == "cart_qty", let id = action.cartItemId,
+                      let quantity = action.quantity, (1...99).contains(quantity) {
+                Button(label) { updateCart { try await state.editCartItem(id, quantity: quantity) } }
+                    .buttonStyle(.bordered).disabled(updatingCart)
+            } else if action.type == "cart_remove", let id = action.cartItemId {
+                Button(label, role: .destructive) { updateCart { try await state.editCartItem(id, remove: true) } }
+                    .buttonStyle(.bordered).disabled(updatingCart)
+            } else if action.type == "sku_reselect" {
+                Button(label) { state.tab = .cart }.buttonStyle(.bordered)
+            } else if action.type == "sku_option", let id = action.productId {
+                Button(label) {
+                    updateCart {
+                        try await state.add(productID: id, sku: action.skuId, quantity: action.quantity ?? 1,
+                                            selectionID: action.selectionId ?? "legacy")
+                    }
+                }
+                .buttonStyle(.bordered).disabled(updatingCart)
+            } else if ["quick_reply", "sku_option"].contains(action.type), action.route == nil {
                 Button(label) { send(label) }.buttonStyle(.bordered).disabled(state.requestInProgress)
             }
+        }
+    }
+
+    private func updateCart(_ operation: @escaping () async throws -> Void) {
+        guard state.user != nil else { state.tab = .account; return }
+        guard !updatingCart else { return }
+        updatingCart = true
+        Task {
+            defer { updatingCart = false }
+            do { try await operation() }
+            catch { state.present(error) }
+        }
+    }
+
+    private func confirm(_ confirmation: String) {
+        guard pendingConfirmations.insert(confirmation).inserted else { return }
+        Task {
+            defer { pendingConfirmations.remove(confirmation) }
+            do { try await state.confirmShoppingAction(confirmation) }
+            catch { state.present(error) }
         }
     }
 
@@ -714,6 +768,144 @@ private struct ChatProductResults: View {
             defer { adding = false }
             do { try await state.add(product, sku: nil, quantity: 1) }
             catch { state.present(error) }
+        }
+    }
+}
+
+private struct ChatCheckoutCard: View {
+    @Environment(AppState.self) private var state
+    let card: ShopCard
+    let showOrders: () -> Void
+
+    var body: some View {
+        let payload = card.payload
+        switch card.kind {
+        case "cart_summary":
+            ChatCartSummary(payload: payload)
+        case "order_preview", "order_created":
+            let created = card.kind == "order_created"
+            GroupBox(created ? "订单已创建" : "订单预览") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if created, let id = payload.orderId { LabeledContent("订单号", value: id) }
+                    ForEach(Array((payload.items ?? []).enumerated()), id: \.offset) { _, item in
+                        LabeledContent("\(item.title) × \(item.quantity)", value: Theme.price(item.price * Double(item.quantity)))
+                    }
+                    if let total = payload.total { LabeledContent("合计", value: Theme.price(total)).bold() }
+                    if !created {
+                        if payload.hasAddress == true, let address = payload.address {
+                            Text([address.name, address.phone, address.formatted].compactMap { $0 }.joined(separator: " "))
+                                .foregroundStyle(.secondary).accessibilityLabel("收货地址")
+                        } else {
+                            Text("尚未填写收货地址").foregroundStyle(.secondary)
+                        }
+                    }
+                    if let eta = payload.eta, !eta.isEmpty { Text("预计\(eta)").foregroundStyle(.secondary) }
+                    if created { Button("查看我的订单", action: showOrders).buttonStyle(.bordered) }
+                }
+                .font(.subheadline)
+            }
+        case "product_payment":
+            if let id = payload.orderId {
+                GroupBox("单品支付宝支付") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        if let item = payload.item {
+                            HStack {
+                                ProductImage(url: state.api.assetURL(item.imageUrl)).frame(width: 44, height: 44)
+                                VStack(alignment: .leading) {
+                                    Text(item.title).font(.subheadline.bold())
+                                    Text([item.skuLabel, "\(item.quantity) 件"].compactMap { $0 }.joined(separator: " · "))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                        if let amount = payload.amountFen {
+                            LabeledContent("订单金额", value: Theme.price(Double(amount) / 100))
+                        }
+                        if payload.mode == "sandbox" || payload.mode == "demo" {
+                            Text(payload.mode == "sandbox" ? "支付宝沙箱 · 无实际扣款" : "本地演示 · 无实际扣款")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Button("核对并支付", systemImage: "creditcard") { state.openPayment(id) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+        default:
+            EmptyView()
+        }
+    }
+}
+
+private struct ChatCartSummary: View {
+    @Environment(AppState.self) private var state
+    @State private var current: Cart?
+    @State private var busy = false
+    let payload: ShopCard.Payload
+
+    var body: some View {
+        GroupBox("购物车摘要") {
+            VStack(alignment: .leading, spacing: 8) {
+                if let current {
+                    ForEach(current.items) { item in
+                        let original = payload.items?.first { $0.cartItemId == item.id }
+                        row(id: item.id, title: item.title, sku: item.skuLabel, price: item.price,
+                            quantity: item.quantity, image: item.imageUrl, hasVariants: (original?.skus?.count ?? 0) > 1)
+                    }
+                } else {
+                    ForEach(Array((payload.items ?? []).enumerated()), id: \.offset) { _, item in
+                        row(id: item.cartItemId, title: item.title, sku: item.skuLabel, price: item.price,
+                            quantity: item.quantity, image: item.imageUrl, hasVariants: (item.skus?.count ?? 0) > 1)
+                    }
+                }
+                let count = current?.items.reduce(0) { $0 + $1.quantity } ?? payload.count ?? 0
+                LabeledContent("共 \(count) 件", value: Theme.price(current?.totalPrice ?? payload.total ?? 0))
+                    .font(.subheadline.bold())
+                Button("打开购物车") { state.tab = .cart }.buttonStyle(.bordered)
+            }
+        }
+    }
+
+    private func row(id: String?, title: String, sku: String?, price: Double, quantity: Int, image: String?, hasVariants: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                ProductImage(url: state.api.assetURL(image)).frame(width: 42, height: 42)
+                VStack(alignment: .leading) {
+                    Text(title).font(.subheadline.bold())
+                    Text([sku, Theme.price(price)].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let id, !id.isEmpty, state.user != nil {
+                HStack {
+                    Button("减少数量", systemImage: "minus.circle") { edit(id, quantity: quantity - 1) }
+                        .labelStyle(.iconOnly).disabled(quantity <= 1)
+                    Text("\(quantity)").monospacedDigit()
+                    Button("增加数量", systemImage: "plus.circle") { edit(id, quantity: quantity + 1) }
+                        .labelStyle(.iconOnly).disabled(quantity >= 99)
+                    Spacer()
+                    if hasVariants {
+                        Button("重选规格") { state.tab = .cart }
+                    }
+                    Button("删除商品", systemImage: "trash", role: .destructive) { edit(id, remove: true) }
+                        .labelStyle(.iconOnly)
+                }
+                .font(.footnote).buttonStyle(.borderless).disabled(busy)
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    private func edit(_ id: String, quantity: Int? = nil, remove: Bool = false) {
+        guard !busy else { return }
+        let api = state.api
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await state.editCartItem(id, quantity: quantity, remove: remove)
+                let cart: Cart = try await api.request(["api", "cart"])
+                if api.baseURL == state.baseURL, api.token == state.api.token { current = cart }
+            } catch { state.present(error) }
         }
     }
 }

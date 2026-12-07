@@ -8,7 +8,8 @@ enum OmniCartChecks {
         do {
             try serverAddress()
             try await streamedCards()
-            print("PASS: server URL policy and streamed checkout card contract")
+            try await productSummary()
+            print("PASS: server URL policy, checkout cards, and product summary stream")
             if let base = ProcessInfo.processInfo.environment["OMNICART_IOS_TEST_URL"] {
                 try await mockBackend(base)
                 print("PASS: mock backend catalog, streamed recommendation, account, cart and addresses")
@@ -29,6 +30,9 @@ enum OmniCartChecks {
         try check((try? OmniCartAPI.serverURL("http://shop.example.com")) == nil)
         try check((try? OmniCartAPI.serverURL("https://user:secret@shop.example.com/")) == nil)
         try check((try? OmniCartAPI.serverURL("https://shop.example.com/api")) == nil)
+        try check(OmniCartAPI.alipayCheckoutURL(URL(string: "https://openapi.alipay.com/gateway.do?trade=1")) != nil)
+        try check(OmniCartAPI.alipayCheckoutURL(URL(string: "https://openapi.alipay.com.example.com/gateway.do")) == nil)
+        try check(OmniCartAPI.alipayCheckoutURL(URL(string: "https://openapi.alipay.com:444/gateway.do")) == nil)
     }
 
     private static func streamedCards() async throws {
@@ -53,6 +57,34 @@ enum OmniCartChecks {
         try check(result?.shopCard?.payload.selectionId == "aabb")
         try check(result?.shopCard?.payload.skus?.first?.selectionOption == "b1")
         try check(result?.actions?.first?.paymentOrder == "ab12")
+
+        let expected: [(String, (ShopCard.Payload) -> Bool)] = [
+            ("cart_summary", { $0.items?.first?.cartItemId == "cart-1" && $0.items?.first?.skus?.first?.price == 99 && $0.count == 2 }),
+            ("order_preview", { $0.items?.first?.quantity == 2 && $0.address?.formatted == "上海市测试路" && $0.total == 198 }),
+            ("order_created", { $0.orderId == "order-1" && $0.eta == "明天送达" }),
+            ("product_payment", { $0.item?.title == "耳机" && $0.amountFen == 19800 && $0.mode == "demo" })
+        ]
+        for (kind, validate) in expected {
+            var card: ShopCard?
+            let host = kind.replacingOccurrences(of: "_", with: "-")
+            let fixture = OmniCartAPI(baseURL: try OmniCartAPI.serverURL("https://\(host).example.com"),
+                                      session: URLSession(configuration: configuration))
+            try await fixture.stream(["message": kind]) { event in
+                if case let .result(result) = event { card = result.shopCard }
+            }
+            guard let card else { throw CheckFailure(message: "Missing \(kind) card") }
+            try check(card.kind == kind && validate(card.payload))
+        }
+    }
+
+    private static func productSummary() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [FixtureStream.self]
+        let client = OmniCartAPI(baseURL: try OmniCartAPI.serverURL("https://shop.example.com"),
+                                 session: URLSession(configuration: configuration))
+        var chunks: [String] = []
+        try await client.streamProductSummary("p1", query: "通勤") { chunks.append($0) }
+        try check(chunks == ["适合", "通勤"])
     }
 
     private static func mockBackend(_ base: String) async throws {
@@ -164,14 +196,22 @@ private final class FixtureStream: URLProtocol {
             url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"]
         ) else { return }
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        let frames = [
+        let frames: [String]
+        if url.path == "/api/products/p1/ai-summary" {
+            frames = [": heartbeat", "", "data: {\"text\":\"适合\"}", "", "data: {\"text\":\"通勤\"}", "", "event: done", "data: {}", "", ""]
+        } else if let kind = url.host?.split(separator: ".").first?.replacingOccurrences(of: "-", with: "_"),
+                  let payload = Self.checkoutPayloads[kind] {
+            frames = ["event: result", "data: {\"answer\":\"核对商品\",\"shop_card\":{\"kind\":\"\(kind)\",\"payload\":\(payload)}}", "", "event: done", "data: {}", "", ""]
+        } else {
+            frames = [
             ": heartbeat", "", "event: stage", "data: {\"text\":\"正在核对\"}", "", "event: token",
             "data: {\"text\":\"核对\"}", "", "event: token", "data: {\"text\":\"商品\"}", "", "event: result",
             "data: {\"answer\":\"核对商品\",", "data: \"shop_card\":{\"kind\":\"sku_picker\",\"payload\":{",
             "data: \"selection_id\":\"aabb\",\"skus\":[{\"sku_id\":\"blue\",\"label\":\"蓝色\",\"selection_option\":\"b1\"}]}},",
             "data: \"actions\":[{\"type\":\"quick_reply\",\"route\":\"cart?payment=ab12\"}]}", "",
             "event: done", "data: {\"finish_reason\":\"stop\"}", "", ""
-        ]
+            ]
+        }
         let bytes = Data(frames.joined(separator: "\r\n").utf8)
         for offset in stride(from: 0, to: bytes.count, by: 17) {
             client?.urlProtocol(self, didLoad: bytes.subdata(in: offset..<min(offset + 17, bytes.count)))
@@ -180,4 +220,11 @@ private final class FixtureStream: URLProtocol {
     }
 
     override func stopLoading() {}
+
+    private static let checkoutPayloads = [
+        "cart_summary": #"{"items":[{"cart_item_id":"cart-1","title":"耳机","price":99,"quantity":2,"skus":[{"sku_id":"blue","properties":{"色":"蓝"},"price":99}]}],"count":2,"total":198}"#,
+        "order_preview": #"{"items":[{"title":"耳机","price":99,"quantity":2}],"has_address":true,"address":{"city":"上海市","detail":"测试路"},"total":198}"#,
+        "order_created": #"{"order_id":"order-1","items":[{"title":"耳机","price":99,"quantity":2}],"total":198,"eta":"明天送达"}"#,
+        "product_payment": #"{"order_id":"order-1","item":{"title":"耳机","price":99,"quantity":2},"amount_fen":19800,"mode":"demo"}"#
+    ]
 }

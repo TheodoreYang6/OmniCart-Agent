@@ -230,6 +230,25 @@ public struct ShopCard: Decodable {
         public let amountFen: Int?
         public let selectionId: String?
         public let skus: [Option]?
+        public let items: [Item]?
+        public let item: Item?
+        public let count: Int?
+        public let total: Double?
+        public let address: Address?
+        public let hasAddress: Bool?
+        public let eta: String?
+        public let mode: String?
+    }
+
+    public struct Item: Decodable {
+        public let cartItemId: String?
+        public let productId: String?
+        public let title: String
+        public let skuLabel: String?
+        public let quantity: Int
+        public let price: Double
+        public let imageUrl: String?
+        public let skus: [Product.SKU]?
     }
 
     public struct Option: Decodable, Identifiable {
@@ -250,6 +269,10 @@ public struct ChatAction: Decodable {
     public let selectionOption: String?
     public let skuId: String?
     public let confirmation: String?
+    public let checkoutUrl: URL?
+    public let cartItemId: String?
+    public let productId: String?
+    public let quantity: Int?
 
     public var paymentOrder: String? {
         if let orderId { return orderId }

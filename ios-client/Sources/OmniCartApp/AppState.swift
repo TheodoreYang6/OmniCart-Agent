@@ -32,6 +32,7 @@ final class AppState {
         var allowComparison: Bool?
         var selectionID: String?
         var selectionOption: String?
+        var paymentOrderID: String?
     }
 
     struct ChatFailure {
@@ -273,6 +274,10 @@ final class AppState {
                 body["allow_same_category_comparison"] = requestTurn.allowComparison
                 body["selection_id"] = requestTurn.selectionID
                 body["selection_option"] = requestTurn.selectionOption
+                if let paymentOrderID = requestTurn.paymentOrderID {
+                    body["payment_order_id"] = paymentOrderID
+                    body["check_payment_order"] = true
+                }
 
                 try await client.stream(body) { event in
                     guard !Task.isCancelled,
@@ -346,22 +351,56 @@ final class AppState {
         paymentLink = PaymentLink(id: id)
     }
 
+    func confirmShoppingAction(_ confirmation: String) async throws {
+        let generation = backendGeneration
+        let response: ShoppingConfirmation = try await api.request(
+            ["api", "recommend", "confirm-shop-action"], method: "POST", body: ["confirmation": confirmation]
+        )
+        guard generation == backendGeneration else { throw CancellationError() }
+        guard response.ok else { throw APIError.server(response.message ?? "此操作未完成。") }
+        cartRevision += 1
+        notice = response.message ?? "操作已完成。"
+    }
+
+    func editCartItem(_ id: String, quantity: Int? = nil, selected: Bool? = nil, remove: Bool = false) async throws {
+        let generation = backendGeneration
+        let path = ["api", "cart", "items", id]
+        if remove {
+            let result: Acknowledgement = try await api.request(path, method: "DELETE")
+            guard result.ok else { throw APIError.server("这件商品已经移除，请刷新购物车。") }
+        } else {
+            var body: [String: Any] = [:]
+            body["quantity"] = quantity
+            body["selected"] = selected
+            let _: Cart.Item = try await api.request(path, method: "PUT", body: body)
+        }
+        guard generation == backendGeneration else { throw CancellationError() }
+        cartRevision += 1
+    }
+
     func add(_ product: Product, sku: String?, quantity: Int) async throws {
+        try await add(productID: product.id, sku: sku, quantity: quantity)
+    }
+
+    func add(productID: String, sku: String?, quantity: Int, selectionID: String? = nil) async throws {
         guard let user else { throw APIError.server("登录后可以加入购物车。") }
         let generation = backendGeneration
         let client = api
-        var body: [String: Any] = ["product_id": product.id, "quantity": quantity]
+        var body: [String: Any] = ["product_id": productID, "quantity": quantity]
         body["sku_id"] = sku as Any? ?? NSNull()
-        let _: Cart.Item = try await client.request(["api", "cart", "items"], method: "POST", body: body, query: [
+        var context: [URLQueryItem] = [
             .init(name: "user_id", value: user.userId), .init(name: "session_id", value: sessionID),
             .init(name: "conversation_id", value: conversationID ?? "")
-        ])
+        ]
+        if let selectionID { context.append(.init(name: "selection_id", value: selectionID)) }
+        let _: Cart.Item = try await client.request(["api", "cart", "items"], method: "POST", body: body, query: context)
         guard generation == backendGeneration, self.user?.userId == user.userId else { throw CancellationError() }
         cartRevision += 1
         notice = "已加入购物车"
     }
 
     private struct Health: Decodable { let status: String }
+    private struct ShoppingConfirmation: Decodable { let ok: Bool; let message: String? }
     private struct Upload: Decodable { let imageUrl: String }
 }
 

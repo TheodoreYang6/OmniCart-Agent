@@ -304,7 +304,7 @@ private struct AddressEditor: View {
     }
 }
 
-private struct OrdersView: View {
+struct OrdersView: View {
     @Environment(AppState.self) private var state
     @State private var orders: [Order]?
     @State private var failure: String?

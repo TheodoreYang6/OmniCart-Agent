@@ -160,18 +160,7 @@ struct CartView: View {
         Task {
             defer { busy = false }
             do {
-                let api = state.api
-                let path = ["api", "cart", "items", item.id]
-                if remove {
-                    let result: OK = try await api.request(path, method: "DELETE")
-                    guard result.ok else { throw APIError.server("这件商品已经移除，请刷新购物车。") }
-                } else {
-                    var body: [String: Any] = [:]
-                    body["quantity"] = quantity
-                    body["selected"] = selected
-                    let _: Cart.Item = try await api.request(path, method: "PUT", body: body)
-                }
-                state.cartRevision += 1
+                try await state.editCartItem(item.id, quantity: quantity, selected: selected, remove: remove)
             } catch { state.present(error) }
         }
     }
@@ -273,9 +262,9 @@ struct PaymentView: View {
                                     }
                                 }
                                 Button("查询支付结果") { perform("refresh") }
-                                if !payment.cancelRequested {
-                                    Button("取消订单", role: .destructive) { askCancel = true }
-                                }
+                            }
+                            if (payment.status == "quoted" || payment.status == "pending") && !payment.cancelRequested {
+                                Button("取消订单", role: .destructive) { askCancel = true }
                             }
                         }
                         .disabled(busy)
@@ -321,7 +310,7 @@ struct PaymentView: View {
                 )
                 payment = result
                 state.cartRevision += 1
-                if openCheckout, let url = result.checkoutUrl, url.scheme == "https" {
+                if openCheckout, let url = OmniCartAPI.alipayCheckoutURL(result.checkoutUrl) {
                     returningFromCheckout = true
                     openURL(url) { accepted in
                         if !accepted {
