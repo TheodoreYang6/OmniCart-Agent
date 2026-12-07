@@ -1,0 +1,307 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 56;
+	objects = {
+		04CB481B6AA2482000000028 /* EventStream.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = EventStream.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000050 /* EventStream.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA2482000000028 /* EventStream.swift */;
+		};
+		04CB481B6AA2482000000029 /* Models.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = Models.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000051 /* Models.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA2482000000029 /* Models.swift */;
+		};
+		04CB481B6AA248200000002A /* OmniCartAPI.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = OmniCartAPI.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000052 /* OmniCartAPI.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA248200000002A /* OmniCartAPI.swift */;
+		};
+		04CB481B6AA248200000002B /* AccountView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = AccountView.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000053 /* AccountView.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA248200000002B /* AccountView.swift */;
+		};
+		04CB481B6AA248200000002C /* AppState.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = AppState.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000054 /* AppState.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA248200000002C /* AppState.swift */;
+		};
+		04CB481B6AA248200000002D /* CartView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = CartView.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000055 /* CartView.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA248200000002D /* CartView.swift */;
+		};
+		04CB481B6AA248200000002E /* ChatView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ChatView.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000056 /* ChatView.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA248200000002E /* ChatView.swift */;
+		};
+		04CB481B6AA248200000002F /* OmniCartApp.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = OmniCartApp.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000057 /* OmniCartApp.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA248200000002F /* OmniCartApp.swift */;
+		};
+		04CB481B6AA2482000000030 /* ShopView.swift */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = sourcecode.swift;
+			path = ShopView.swift;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000058 /* ShopView.swift in Sources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA2482000000030 /* ShopView.swift */;
+		};
+		04CB481B6AA2482000000011 /* Info.plist */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.plist.xml;
+			path = Info.plist;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000012 /* Assets.xcassets */ = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			path = Assets.xcassets;
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000013 /* Assets.xcassets in Resources */ = {
+			isa = PBXBuildFile;
+			fileRef = 04CB481B6AA2482000000012 /* Assets.xcassets */;
+		};
+		04CB481B6AA2482000000007 /* OmniCart.app */ = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = OmniCart.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		04CB481B6AA2482000000003 /* Main group */ = {
+			isa = PBXGroup;
+			children = (
+				04CB481B6AA2482000000004 /* OmniCartCore */,
+				04CB481B6AA2482000000005 /* OmniCartApp */,
+				04CB481B6AA2482000000011 /* Info.plist */,
+				04CB481B6AA2482000000012 /* Assets.xcassets */,
+				04CB481B6AA2482000000006 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		04CB481B6AA2482000000004 /* OmniCartCore */ = {
+			isa = PBXGroup;
+			children = (
+				04CB481B6AA2482000000028 /* EventStream.swift */,
+				04CB481B6AA2482000000029 /* Models.swift */,
+				04CB481B6AA248200000002A /* OmniCartAPI.swift */,
+			);
+			sourceTree = "<group>";
+			name = OmniCartCore;
+			path = "Sources/OmniCartCore";
+		};
+		04CB481B6AA2482000000005 /* OmniCartApp */ = {
+			isa = PBXGroup;
+			children = (
+				04CB481B6AA248200000002B /* AccountView.swift */,
+				04CB481B6AA248200000002C /* AppState.swift */,
+				04CB481B6AA248200000002D /* CartView.swift */,
+				04CB481B6AA248200000002E /* ChatView.swift */,
+				04CB481B6AA248200000002F /* OmniCartApp.swift */,
+				04CB481B6AA2482000000030 /* ShopView.swift */,
+			);
+			sourceTree = "<group>";
+			name = OmniCartApp;
+			path = "Sources/OmniCartApp";
+		};
+		04CB481B6AA2482000000006 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				04CB481B6AA2482000000007 /* OmniCart.app */,
+			);
+			sourceTree = "<group>";
+			name = Products;
+		};
+		04CB481B6AA2482000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				04CB481B6AA2482000000050 /* EventStream.swift in Sources */,
+				04CB481B6AA2482000000051 /* Models.swift in Sources */,
+				04CB481B6AA2482000000052 /* OmniCartAPI.swift in Sources */,
+				04CB481B6AA2482000000053 /* AccountView.swift in Sources */,
+				04CB481B6AA2482000000054 /* AppState.swift in Sources */,
+				04CB481B6AA2482000000055 /* CartView.swift in Sources */,
+				04CB481B6AA2482000000056 /* ChatView.swift in Sources */,
+				04CB481B6AA2482000000057 /* OmniCartApp.swift in Sources */,
+				04CB481B6AA2482000000058 /* ShopView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		04CB481B6AA2482000000009 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		04CB481B6AA248200000000A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				04CB481B6AA2482000000013 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		04CB481B6AA2482000000002 /* OmniCart */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 04CB481B6AA248200000000C /* Target settings */;
+			buildPhases = (
+				04CB481B6AA2482000000008 /* Sources */,
+				04CB481B6AA2482000000009 /* Frameworks */,
+				04CB481B6AA248200000000A /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = OmniCart;
+			productName = OmniCart;
+			productReference = 04CB481B6AA2482000000007 /* OmniCart.app */;
+			productType = "com.apple.product-type.application";
+		};
+		04CB481B6AA2482000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = { LastSwiftUpdateCheck = 1500; LastUpgradeCheck = 1500; TargetAttributes = { 04CB481B6AA2482000000002 = { CreatedOnToolsVersion = 15.0; }; }; };
+			buildConfigurationList = 04CB481B6AA248200000000B /* Project settings */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (zh_CN, en, Base);
+			mainGroup = 04CB481B6AA2482000000003 /* Main group */;
+			productRefGroup = 04CB481B6AA2482000000006 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				04CB481B6AA2482000000002 /* OmniCart */,
+			);
+		};
+		04CB481B6AA248200000000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		04CB481B6AA248200000000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				STRING_CATALOG_GENERATE_SYMBOLS = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		04CB481B6AA248200000000F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.omnicart.agent.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		04CB481B6AA2482000000010 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = Info.plist;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.omnicart.agent.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		04CB481B6AA248200000000B /* Project settings */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				04CB481B6AA248200000000D /* Debug */,
+				04CB481B6AA248200000000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		04CB481B6AA248200000000C /* Target settings */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				04CB481B6AA248200000000F /* Debug */,
+				04CB481B6AA2482000000010 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+	};
+	rootObject = 04CB481B6AA2482000000001 /* Project object */;
+}
