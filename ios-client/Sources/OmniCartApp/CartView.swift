@@ -44,6 +44,11 @@ struct CartView: View {
                             ContentUnavailableView("购物车是空的", systemImage: "cart",
                                                    description: Text("进商城挑选商品，或请欧米帮你找。"))
                         } else {
+                            let allSelected = cart.items.allSatisfy(\.selected)
+                            Button(allSelected ? "取消全选" : "全选", systemImage: allSelected ? "checkmark.circle.fill" : "circle") {
+                                selectAll(!allSelected)
+                            }
+                            .disabled(busy)
                             Section("购物车商品") {
                                 ForEach(cart.items) { item in
                                     cartRow(item)
@@ -184,6 +189,22 @@ struct CartView: View {
                 )
                 guard api.baseURL == state.baseURL, state.user != nil else { return }
                 state.openPayment(quote.id)
+            } catch { state.present(error) }
+        }
+    }
+
+    private func selectAll(_ selected: Bool) {
+        guard !busy else { return }
+        busy = true
+        let api = state.api
+        Task {
+            defer { busy = false }
+            do {
+                let result: OK = try await api.request(["api", "cart", "select-all"], method: "POST", query: [
+                    URLQueryItem(name: "selected", value: selected ? "true" : "false")
+                ])
+                guard result.ok else { throw APIError.server("勾选未保存，请重试。") }
+                if api.baseURL == state.baseURL { state.cartRevision += 1 }
             } catch { state.present(error) }
         }
     }

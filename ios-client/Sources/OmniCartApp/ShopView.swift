@@ -6,21 +6,36 @@ import OmniCartCore
 struct CatalogView: View {
     @Environment(AppState.self) private var state
     @State private var query = ""
+    @State private var category = "全部"
     @State private var products: [Product] = []
     @State private var total = 0
     @State private var page = 0
     @State private var loading = false
     @State private var failure: String?
     @State private var loadID = UUID()
+    private let categories = ["全部", "数码电子", "美妆护肤", "服饰运动", "食品饮料", "家居用品", "母婴用品", "运动户外", "个护清洁"]
+
+    private struct CatalogQuery: Equatable {
+        let server: URL
+        let keyword: String
+        let category: String
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
+                Picker("商品分类", selection: $category) {
+                    ForEach(categories, id: \.self) { Text($0) }
+                }
+                .padding(.vertical, 8)
                 if products.isEmpty {
                     if let failure { ScreenError(text: failure) { Task { await load(reset: true) } } }
                     else if loading { ProgressView().padding(40) }
                     else { ContentUnavailableView("没有找到商品", systemImage: "magnifyingglass") }
                 } else {
+                    Text("\(total) 件商品")
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 153), spacing: 12)], spacing: 12) {
                         ForEach(products) { product in
                             NavigationLink(value: product.id) { ProductTile(product: product) }
@@ -42,7 +57,7 @@ struct CatalogView: View {
             .navigationDestination(for: String.self) { ProductDetailView(productID: $0) }
             .searchable(text: $query, prompt: "搜索商品、品牌或品类")
             .refreshable { await load(reset: true) }
-            .task(id: state.baseURL.absoluteString + "|" + query) {
+            .task(id: CatalogQuery(server: state.baseURL, keyword: query, category: category)) {
                 await load(reset: true, debounce: !query.isEmpty)
             }
         }
@@ -60,11 +75,13 @@ struct CatalogView: View {
             if debounce { try await Task.sleep(for: .milliseconds(250)) }
             let next = page + 1
             let keyword = query.trimmingCharacters(in: .whitespacesAndNewlines)
-            let response: CatalogPage = try await state.api.request(["api", "products"], query: [
+            var parameters = [
                 URLQueryItem(name: "page", value: String(next)),
-                URLQueryItem(name: "page_size", value: "24"),
-                URLQueryItem(name: "keyword", value: keyword)
-            ])
+                URLQueryItem(name: "page_size", value: "24")
+            ]
+            if !keyword.isEmpty { parameters.append(.init(name: "keyword", value: keyword)) }
+            if category != "全部" { parameters.append(.init(name: "category", value: category)) }
+            let response: CatalogPage = try await state.api.request(["api", "products"], query: parameters)
             guard loadID == id, !Task.isCancelled else { return }
             products += response.items
             total = response.total
@@ -137,10 +154,10 @@ struct ProductDetailView: View {
                         Stepper("数量 \(quantity)", value: $quantity, in: 1...99)
                         HStack {
                             Button("问欧米", systemImage: "sparkles") {
-                                state.ask(product); dismiss()
+                                state.ask(productID: product.id, title: product.title); dismiss()
                             }
                             Button("同类对比", systemImage: "square.split.2x1") {
-                                state.ask(product, compare: true); dismiss()
+                                state.ask(productID: product.id, title: product.title, compare: true); dismiss()
                             }
                         }
                         .buttonStyle(.bordered)

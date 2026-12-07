@@ -21,12 +21,16 @@ struct ChatView: View {
     @State private var history = false
     @State private var voice = false
     @State private var address = false
-    @State private var reports = false
-    @State private var selectedProduct: Product?
+    @State private var selectedProduct: ProductDestination?
+    @State private var speechTask: Task<Void, Never>?
+    @State private var speechPlayer: AVAudioPlayer?
+    @State private var speakingMessage: String?
     #if os(iOS)
     @State private var showCamera = false
     #endif
     @FocusState private var focused: Bool
+
+    private struct ProductDestination: Identifiable { let id: String }
 
     private let suggestions = [
         "推荐一款 2000 元内的降噪蓝牙耳机",
@@ -67,9 +71,6 @@ struct ChatView: View {
                     .onChange(of: state.messages.count) { _, _ in
                         withAnimation(.easeOut(duration: 0.2)) { scroll.scrollTo("bottom") }
                     }
-                    .onChange(of: state.requestInProgress) { _, running in
-                        if !running { scroll.scrollTo("bottom") }
-                    }
                 }
             }
             .frame(maxWidth: 760)
@@ -94,11 +95,12 @@ struct ChatView: View {
             .sheet(isPresented: $history) { HistoryView() }
             .sheet(isPresented: $voice) { VoiceView { draft = $0 } }
             .sheet(isPresented: $address) { NavigationStack { AddressesView() } }
-            .sheet(isPresented: $reports) { NavigationStack { ReportsView() } }
             .sheet(item: $selectedProduct) { product in
                 NavigationStack { ProductDetailView(productID: product.id) }
             }
-            .onChange(of: state.baseURL) { _, _ in draft = ""; attachment = nil; photo = nil }
+            .onChange(of: state.baseURL) { _, _ in draft = ""; attachment = nil; photo = nil; stopSpeech() }
+            .onChange(of: state.messages.isEmpty) { _, empty in if empty { stopSpeech() } }
+            .onDisappear { stopSpeech() }
             .task(id: photo) { await preparePhoto() }
             #if os(iOS)
             .fullScreenCover(isPresented: $showCamera) {
@@ -252,30 +254,70 @@ struct ChatView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 16))
             }
             if !message.text.isEmpty {
-                let markdown = try? AttributedString(markdown: message.text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-                Text(message.isUser ? AttributedString(message.text) : markdown ?? AttributedString(message.text))
-                    .textSelection(.enabled)
-                    .foregroundStyle(Theme.ink)
-                    .padding(.horizontal, 13)
-                    .padding(.vertical, 10)
-                    .background(message.isUser ? Theme.softBlue : Theme.surface, in: RoundedRectangle(cornerRadius: 16))
-                    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(message.isUser ? .clear : Theme.line))
-                    .padding(message.isUser ? .leading : .trailing, 22)
-            }
-            if !message.products.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(alignment: .top) {
-                        ForEach(message.products) { product in
-                            Button { selectedProduct = product } label: {
-                                ProductTile(product: product).frame(width: 155)
-                            }
-                            .buttonStyle(.plain)
+                VStack(alignment: .leading, spacing: 9) {
+                    let text = message.isUser ? message.text : message.text.replacingOccurrences(
+                        of: #"(?m)^[ \t]*[-*] "#, with: "• ", options: .regularExpression
+                    )
+                    let markdown = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+                    Text(message.isUser ? AttributedString(text) : markdown ?? AttributedString(text))
+                        .textSelection(.enabled)
+                        .foregroundStyle(message.isUser ? .white : Theme.ink)
+                    if !message.isUser && (!state.requestInProgress || message.id != state.messages.last?.id) {
+                        let speaking = speakingMessage == message.id
+                        Button(speaking ? "停止朗读" : "朗读", systemImage: speaking ? "stop.fill" : "speaker.wave.2") {
+                            speak(message)
                         }
+                        .buttonStyle(.borderless)
+                        .font(.footnote)
+                        .foregroundStyle(Theme.muted)
                     }
                 }
-                .scrollIndicators(.hidden)
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 10)
+                    .background {
+                        if message.isUser {
+                            RoundedRectangle(cornerRadius: 16).fill(LinearGradient(
+                                colors: [Theme.accent, Color(red: 0.33, green: 0.63, blue: 0.88)],
+                                startPoint: .leading, endPoint: .trailing
+                            ))
+                        } else {
+                            RoundedRectangle(cornerRadius: 16).fill(Theme.surface)
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.line))
+                        }
+                    }
+                    .padding(message.isUser ? .leading : .trailing, 22)
             }
             if let card = message.card { shopCard(card) }
+            if let comparison = message.comparison {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("同类商品对比").font(.headline)
+                    Text(comparison.verdict.text)
+                    ForEach(comparison.verdict.reasons.indices, id: \.self) { index in
+                        Text("• \(comparison.verdict.reasons[index])").font(.footnote)
+                    }
+                    ForEach([comparison.target] + comparison.alternatives) { product in
+                        analysisCard(product, dimensions: comparison.dimensions)
+                    }
+                }
+            } else if let focus = message.focus {
+                analysisCard(focus)
+                Button("与同类横向对比", systemImage: "square.split.2x1") {
+                    state.ask(productID: focus.id, title: focus.title, compare: true)
+                }
+                .buttonStyle(.bordered)
+                .disabled(state.requestInProgress)
+            } else if !message.products.isEmpty {
+                ChatProductResults(products: message.products, decisions: message.decisions) { product in
+                    selectedProduct = ProductDestination(id: product.id)
+                }
+            }
+            ForEach(message.clarification.indices, id: \.self) { index in
+                let option = message.clarification[index]
+                if let label = option.label ?? option.value, !label.isEmpty {
+                    Button(label) { send(option.value ?? label) }
+                        .buttonStyle(.bordered).disabled(state.requestInProgress)
+                }
+            }
             ForEach(Array(message.actions.enumerated()), id: \.offset) { _, action in
                 if action.type != "sku_selection", action.paymentOrder != message.card?.payload.orderId || action.paymentOrder == nil {
                     actionButton(action)
@@ -284,6 +326,75 @@ struct ChatView: View {
         }
         .frame(maxWidth: .infinity, alignment: message.isUser ? .trailing : .leading)
         .accessibilityIdentifier(message.isUser ? "user-message" : "assistant-message")
+    }
+
+    private func analysisCard(_ product: ProductAnalysis, dimensions: [String] = []) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { selectedProduct = ProductDestination(id: product.id) } label: {
+                HStack {
+                    ProductImage(url: state.api.assetURL(product.imageUrl)).frame(width: 60, height: 60)
+                    VStack(alignment: .leading) {
+                        Text(product.title).font(.subheadline.bold())
+                        if let price = product.price { Text(Theme.price(price)).foregroundStyle(Theme.priceColor) }
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                }
+            }
+            .buttonStyle(.plain)
+            ForEach(dimensions, id: \.self) { name in
+                if let value = product.attributes?[name] { LabeledContent(name, value: value).font(.footnote) }
+            }
+            if let suitable = product.suitableFor, !suitable.isEmpty {
+                Text(suitable).font(.footnote).foregroundStyle(Theme.muted)
+            }
+            if let highlights = product.highlights, !highlights.isEmpty {
+                Label(highlights.joined(separator: " · "), systemImage: "checkmark.circle").font(.footnote)
+            }
+            if let cautions = product.cautions, !cautions.isEmpty {
+                Label(cautions.joined(separator: " · "), systemImage: "exclamationmark.circle").font(.footnote)
+            }
+        }
+        .padding(12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func speak(_ message: AppState.Message) {
+        let wasSpeaking = speakingMessage == message.id
+        stopSpeech()
+        guard !wasSpeaking else { return }
+        speakingMessage = message.id
+        speechTask = Task {
+            defer { if !Task.isCancelled { stopSpeech() } }
+            do {
+                let client = try await state.authorizedAPI()
+                let audio = try await client.speechAudio(for: String(message.text.prefix(300)))
+                try Task.checkCancellation()
+                let player = try AVAudioPlayer(data: audio)
+                #if os(iOS)
+                try AVAudioSession.sharedInstance().setCategory(.playback)
+                try AVAudioSession.sharedInstance().setActive(true)
+                #endif
+                speechPlayer = player
+                guard player.play() else { throw APIError.server("欧米暂时无法朗读这条回复。") }
+                while player.isPlaying { try await Task.sleep(for: .milliseconds(200)) }
+            } catch {
+                if !Task.isCancelled { state.present(error) }
+            }
+        }
+    }
+
+    private func stopSpeech() {
+        speechTask?.cancel()
+        speechTask = nil
+        if let speechPlayer {
+            speechPlayer.stop()
+            #if os(iOS)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
+        }
+        speechPlayer = nil
+        speakingMessage = nil
     }
 
     @ViewBuilder private func shopCard(_ card: ShopCard) -> some View {
@@ -329,7 +440,7 @@ struct ChatView: View {
             } else if action.type == "address_form" || action.route == "addresses" {
                 Button(label) { address = true }.buttonStyle(.bordered)
             } else if action.route == "reports" || action.route == "/reports" {
-                Button(label) { reports = true }.buttonStyle(.bordered)
+                Button(label) { state.tab = .reports }.buttonStyle(.bordered)
             } else if action.route == "cart" || action.route == "/cart" {
                 Button(label) { state.tab = .cart }.buttonStyle(.bordered)
             } else if action.type == "quick_reply", action.route == nil {
@@ -498,12 +609,122 @@ private func resizedJPEG(_ data: Data) throws -> Data {
     return output as Data
 }
 
+private struct ChatProductResults: View {
+    @Environment(AppState.self) private var state
+    @State private var expanded = false
+    @State private var visibleIndex: Int? = 0
+    @State private var adding = false
+    let products: [Product]
+    let decisions: [ProductDecision]
+    let openProduct: (Product) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Text("\(products.count) 款商品").foregroundStyle(Theme.muted)
+                Spacer()
+                if !expanded && products.count > 1 {
+                    Button("上一款商品", systemImage: "chevron.left") { move(by: -1) }
+                        .labelStyle(.iconOnly).disabled((visibleIndex ?? 0) == 0)
+                    Button("下一款商品", systemImage: "chevron.right") { move(by: 1) }
+                        .labelStyle(.iconOnly).disabled((visibleIndex ?? 0) >= products.count - 1)
+                }
+                if products.count > 1 {
+                    Button(expanded ? "收起" : "查看全部", systemImage: expanded ? "chevron.up" : "chevron.down") {
+                        expanded.toggle()
+                    }
+                }
+            }
+            .font(.footnote)
+            .buttonStyle(.borderless)
+
+            if expanded {
+                LazyVStack(spacing: 10) {
+                    ForEach(Array(products.enumerated()), id: \.element.id) { index, product in
+                        card(product, index: index)
+                    }
+                }
+            } else {
+                ScrollView(.horizontal) {
+                    LazyHStack(alignment: .top, spacing: 10) {
+                        ForEach(Array(products.enumerated()), id: \.element.id) { index, product in
+                            card(product, index: index)
+                                .containerRelativeFrame(.horizontal) { width, _ in min(330, width * 0.85) }
+                                .id(index)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $visibleIndex)
+            }
+        }
+    }
+
+    private func move(by offset: Int) {
+        withAnimation { visibleIndex = min(max(0, (visibleIndex ?? 0) + offset), products.count - 1) }
+    }
+
+    private func card(_ product: Product, index: Int) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button { openProduct(product) } label: {
+                ProductTile(product: product)
+                    .overlay(alignment: .topLeading) {
+                        if products.count > 1 {
+                            Text("第 \(index + 1) 款")
+                                .font(.caption2.weight(.semibold)).foregroundStyle(.white)
+                                .padding(5).background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
+                                .padding(14).accessibilityHidden(true)
+                        }
+                    }
+            }
+            .buttonStyle(.plain)
+            if expanded, let decision = decisions.first(where: { $0.productId == product.id }) {
+                if let reason = decision.recommendationReason, !reason.isEmpty {
+                    Text(reason).font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 5)
+                }
+                if let signal = decision.positiveSignal ?? decision.riskFactors?.first, !signal.isEmpty {
+                    Text(signal).font(.footnote).foregroundStyle(Theme.muted).padding(.horizontal, 5)
+                }
+            }
+            HStack {
+                Spacer()
+                Button("问欧米", systemImage: "bubble.left") { state.ask(productID: product.id, title: product.title) }
+                    .disabled(state.requestInProgress)
+                Button("加入购物车", systemImage: "plus") { add(product) }
+                    .labelStyle(.iconOnly)
+                    .disabled(adding)
+            }
+            .buttonStyle(.bordered)
+            .font(.footnote)
+        }
+        .padding(5)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func add(_ product: Product) {
+        guard state.user != nil else {
+            state.tab = .account
+            return
+        }
+        guard !adding else { return }
+        adding = true
+        Task {
+            defer { adding = false }
+            do { try await state.add(product, sku: nil, quantity: 1) }
+            catch { state.present(error) }
+        }
+    }
+}
+
 private struct HistoryView: View {
     @Environment(AppState.self) private var state
     @Environment(\.dismiss) private var dismiss
     @State private var conversations: [Conversation]?
     @State private var failure: String?
     @State private var opening = false
+    @State private var deletion: Conversation?
 
     var body: some View {
         NavigationStack {
@@ -527,6 +748,9 @@ private struct HistoryView: View {
                                     if let text = thread.lastMessage { Text(text).lineLimit(1).foregroundStyle(.secondary) }
                                 }
                             }
+                            .swipeActions(allowsFullSwipe: false) {
+                                Button("删除", role: .destructive) { deletion = thread }
+                            }
                         }
                         .disabled(opening)
                     }
@@ -534,7 +758,26 @@ private struct HistoryView: View {
             }
             .navigationTitle("对话历史")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } } }
+            .confirmationDialog("删除这条对话？", isPresented: Binding(
+                get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+            ), titleVisibility: .visible) {
+                if let deletion {
+                    Button("删除对话", role: .destructive) { remove(deletion) }
+                }
+            }
             .task { await load() }
+        }
+    }
+
+    private func remove(_ conversation: Conversation) {
+        guard !opening else { return }
+        opening = true
+        Task {
+            defer { opening = false }
+            do {
+                try await state.deleteConversation(conversation)
+                conversations?.removeAll { $0.id == conversation.id }
+            } catch { state.present(error) }
         }
     }
 

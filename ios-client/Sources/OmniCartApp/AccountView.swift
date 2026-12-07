@@ -4,10 +4,20 @@ import OmniCartCore
 #endif
 
 struct AccountView: View {
+    private enum AuthMode: String, CaseIterable {
+        case login = "登录"
+        case register = "注册"
+    }
+
     @Environment(AppState.self) private var state
+    @State private var authMode: AuthMode = .login
+    @State private var authError: String?
     @State private var username = ""
     @State private var password = ""
+    @State private var email = ""
+    @State private var phone = ""
     @State private var server = ""
+    @State private var verifiedServer: String?
     @State private var busy = false
     @State private var logoutConfirmation = false
 
@@ -28,21 +38,22 @@ struct AccountView: View {
                 } else if state.profileLoading {
                     ProgressView("正在恢复登录")
                 } else {
-                    Section("登录或注册") {
-                        TextField("用户名", text: $username).textContentType(.username)
-                        SecureField("密码", text: $password).textContentType(.password)
-                        Button("登录") { authenticate(register: false) }
-                            .disabled(busy || username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || password.isEmpty)
-                        Button("注册新账户") { authenticate(register: true) }
-                            .disabled(busy || username.trimmingCharacters(in: .whitespacesAndNewlines).count < 2 || password.count < 8)
-                    }
+                    authForm
                 }
                 Section("后端服务") {
+                    LabeledContent("当前服务", value: state.baseURL == OmniCartAPI.webServerURL ? "网页版正式服务" : "自定义服务")
                     TextField("服务地址", text: $server).textContentType(.URL).autocorrectionDisabled()
                     Button("检验并保存地址") {
-                        perform { try await state.setServer(server); server = state.baseURL.absoluteString }
+                        selectServer(server)
                     }
                     .disabled(busy || server.isEmpty)
+                    if state.baseURL != OmniCartAPI.webServerURL {
+                        Button("切换到网页版正式服务") { selectServer(OmniCartAPI.webServerURL.absoluteString) }
+                            .disabled(busy)
+                    }
+                    if let verifiedServer, verifiedServer == server {
+                        Label("服务已连通", systemImage: "checkmark.circle").font(.footnote)
+                    }
                 }
             }
             .formStyle(.grouped)
@@ -54,10 +65,84 @@ struct AccountView: View {
         }
     }
 
-    private func authenticate(register: Bool) {
+    private var authForm: some View {
+        Section {
+            Picker("账户操作", selection: $authMode) {
+                ForEach(AuthMode.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            TextField("用户名", text: $username)
+                .textContentType(.username)
+                .autocorrectionDisabled()
+            SecureField("密码", text: $password)
+                .textContentType(authMode == .register ? .newPassword : .password)
+            if authMode == .register {
+                TextField("邮箱（选填）", text: $email).textContentType(.emailAddress)
+                    .autocorrectionDisabled()
+                TextField("手机号（选填）", text: $phone).textContentType(.telephoneNumber)
+            }
+            if let authError {
+                Text(authError).font(.footnote).foregroundStyle(Theme.priceColor)
+            }
+            Button(authMode == .register ? "创建账户" : "登录") { authenticate() }
+        } footer: {
+            if authMode == .register {
+                Text("用户名需 2–32 个字符，密码需 8–64 个字符。")
+            }
+        }
+        .disabled(busy)
+        .onChange(of: authMode) { _, _ in authError = nil }
+        .onChange(of: username) { _, _ in authError = nil }
+        .onChange(of: password) { _, _ in authError = nil }
+    }
+
+    private func authenticate() {
+        guard !busy else { return }
+        let name = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let register = authMode == .register
+        if name.isEmpty || password.isEmpty {
+            authError = "请输入用户名和密码。"
+            return
+        }
+        if register && !(2...32).contains(name.unicodeScalars.count) {
+            authError = "用户名需 2–32 个字符。"
+            return
+        }
+        if register && !(8...64).contains(password.unicodeScalars.count) {
+            authError = "密码需 8–64 个字符。"
+            return
+        }
+
+        authError = nil
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await state.authenticate(username: name, password: password, register: register, email: email, phone: phone)
+                password = ""
+                email = ""
+                phone = ""
+                authMode = .login
+            } catch APIError.status(409, _) where register {
+                authError = "用户名已被使用，请换一个。"
+            } catch APIError.status(401, _) where !register {
+                authError = "用户名或密码不正确。"
+            } catch is CancellationError {
+                return
+            } catch {
+                authError = error.localizedDescription
+            }
+        }
+    }
+
+    private func selectServer(_ input: String) {
         perform {
-            try await state.authenticate(username: username, password: password, register: register)
-            password = ""
+            verifiedServer = nil
+            try await state.setServer(input)
+            server = state.baseURL.absoluteString
+            verifiedServer = server
         }
     }
 
@@ -274,7 +359,15 @@ struct ReportsView: View {
 
     var body: some View {
         Group {
-            if state.user == nil { ContentUnavailableView("登录后生成选购报告", systemImage: "list.clipboard") }
+            if state.user == nil {
+                ContentUnavailableView {
+                    Label("登录后生成选购报告", systemImage: "doc.text")
+                } description: {
+                    Text("按品类和预算免费生成报告，查看参考价格、常见问答和评价样本。")
+                } actions: {
+                    Button("去登录") { state.tab = .account }.buttonStyle(.borderedProminent)
+                }
+            }
             else {
                 Form {
                     Section("免费生成") {
@@ -449,5 +542,3 @@ private struct PreferencesView: View {
 
     private struct Response: Decodable { let entries: [Entry] }
 }
-
-private struct Acknowledgement: Decodable { let ok: Bool }

@@ -157,6 +157,10 @@ public struct ChatHistory: Decodable {
         public let actions: [ChatAction]?
         public let shopCard: ShopCard?
         public let selectionUpdate: SelectionUpdate?
+        public let decisionResults: [ProductDecision]?
+        public let focusAnalysis: ProductAnalysis?
+        public let comparison: ProductComparison?
+        public let clarificationOptions: [ClarificationOption]?
     }
 }
 
@@ -169,6 +173,46 @@ public struct ChatResult: Decodable {
     public let shopCard: ShopCard?
     public let selectionUpdate: SelectionUpdate?
     public let requiresLogin: Bool?
+    public let decisionResults: [ProductDecision]?
+    public let focusAnalysis: ProductAnalysis?
+    public let comparison: ProductComparison?
+    public let clarificationOptions: [ClarificationOption]?
+}
+
+public struct ClarificationOption: Decodable {
+    public let label: String?
+    public let value: String?
+}
+
+public struct ProductDecision: Decodable {
+    public let productId: String
+    public let recommendationReason: String?
+    public let positiveSignal: String?
+    public let riskFactors: [String]?
+}
+
+public struct ProductAnalysis: Decodable, Identifiable {
+    public var id: String { productId }
+    public let productId: String
+    public let title: String
+    public let price: Double?
+    public let imageUrl: String?
+    public let attributes: [String: String]?
+    public let highlights: [String]?
+    public let cautions: [String]?
+    public let suitableFor: String?
+}
+
+public struct ProductComparison: Decodable {
+    public let dimensions: [String]
+    public let target: ProductAnalysis
+    public let alternatives: [ProductAnalysis]
+    public let verdict: Verdict
+
+    public struct Verdict: Decodable {
+        public let text: String
+        public let reasons: [String]
+    }
 }
 
 public struct SelectionUpdate: Decodable {

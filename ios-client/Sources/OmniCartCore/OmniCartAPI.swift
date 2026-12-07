@@ -16,6 +16,8 @@ public enum APIError: LocalizedError {
 }
 
 public struct OmniCartAPI {
+    public static let webServerURL = URL(string: "https://123.56.248.67/")!
+
     public let baseURL: URL
     public var token: String?
     public var guestToken: String?
@@ -73,6 +75,16 @@ public struct OmniCartAPI {
         let (payload, response) = try await session.upload(for: request, from: body)
         try validate(response, data: payload)
         return try Self.decode(T.self, payload)
+    }
+
+    public func speechAudio(for text: String) async throws -> Data {
+        let request = try makeRequest(["api", "voice", "tts"], method: "POST", body: ["text": text, "voice": "Cherry"])
+        let (data, response) = try await session.data(for: request)
+        try validate(response, data: data)
+        guard response.mimeType == "audio/wav", data.count >= 100 else {
+            throw APIError.server("欧米暂时无法朗读这条回复。")
+        }
+        return data
     }
 
     public func stream(_ body: [String: Any], onEvent: (ChatEvent) -> Void) async throws {

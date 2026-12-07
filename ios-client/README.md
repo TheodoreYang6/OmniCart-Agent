@@ -5,9 +5,9 @@
 ## 启动
 
 1. 安装完整的 [Xcode](https://developer.apple.com/xcode/) 和 iOS Simulator 运行时。
-2. 按仓库的[本地启动说明](../README.md#快速开始)启动后端。iOS 只依赖后端服务。
+2. 需要本地联调时，按仓库的[本地启动说明](../README.md#快速开始)启动开发后端。
 3. 打开 [OmniCart.xcodeproj](OmniCart.xcodeproj)，选择 `OmniCart` scheme 和 iPhone 模拟器，按 ⌘R。
-4. 默认连接 `http://127.0.0.1:8006`。更换端口或服务器时，在「我的 → 后端服务」输入地址并验证。真机可以使用同一局域网内 Mac 的 `.local` 主机名，或可访问的 HTTPS 地址。
+4. 新安装默认连接 [网页版正式服务](https://123.56.248.67/)。在「我的 → 后端服务」可切换地址并验证。模拟器联调可填 `http://127.0.0.1:8006`，真机联调可填同一局域网内 Mac 的 `.local` 主机名和开发服务端口。
 5. 在「欧米」发送「想买 300 元以内的无线耳机，通勤用」，检查流式回复，再点开一张商品卡进入详情。
 
 真机需要在 Xcode 的 Signing & Capabilities 选择自己的开发团队，必要时调整 Bundle Identifier。访问本机开发后端时，将后端绑定到局域网可达的地址，并在 iOS 授权本地网络访问。

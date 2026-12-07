@@ -23,16 +23,31 @@ struct OmniCartApp: App {
 
 private struct RootView: View {
     @Environment(AppState.self) private var state
+    @State private var cartCount = 0
 
     var body: some View {
         @Bindable var state = state
         TabView(selection: $state.tab) {
+            ChatView().tabItem { Label("欧米对话", systemImage: "bubble.left") }.tag(AppState.Tab.chat)
             CatalogView().tabItem { Label("商品", systemImage: "storefront") }.tag(AppState.Tab.shop)
-            ChatView().tabItem { Label("欧米", systemImage: "bubble.left") }.tag(AppState.Tab.chat)
-            CartView().tabItem { Label("购物车", systemImage: "cart") }.tag(AppState.Tab.cart)
+            NavigationStack { ReportsView() }
+                .tabItem { Label("选购报告", systemImage: "doc.text") }.tag(AppState.Tab.reports)
+            CartView().tabItem { Label("购物车", systemImage: "cart") }
+                .badge(cartCount).tag(AppState.Tab.cart)
             AccountView().tabItem { Label("我的", systemImage: "person.crop.circle") }.tag(AppState.Tab.account)
         }
         .task { await state.restore() }
+        .task(id: "\(state.user?.userId ?? ""):\(state.baseURL):\(state.cartRevision)") {
+            guard let userID = state.user?.userId else {
+                cartCount = 0
+                return
+            }
+            let api = state.api
+            if let cart: Cart = try? await api.request(["api", "cart"]),
+               !Task.isCancelled, state.user?.userId == userID, state.baseURL == api.baseURL {
+                cartCount = cart.items.reduce(0) { $0 + $1.quantity }
+            }
+        }
         .alert("欧米", isPresented: Binding(
             get: { state.notice != nil }, set: { if !$0 { state.notice = nil } }
         )) {
